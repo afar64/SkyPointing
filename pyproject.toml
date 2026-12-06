@@ -1,0 +1,35 @@
+[project]
+name = "rtl-sdr-spectrum-env"
+version = "0.0.0"
+description = "Dependency environment descriptor; the application is not distributed as a Python package"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "matplotlib==3.10.8",
+    "numpy==2.4.3",
+    "pillow==12.2.0",
+    "pyserial==3.5",
+]
+
+[project.optional-dependencies]
+science = [
+    "astropy==8.0.1",
+    "astropy-healpix==2.0.0",
+    "scipy==1.18.0",
+]
+observatory = [
+    "anyio==4.14.0",
+    "astropy==8.0.1",
+    "astropy-healpix==2.0.0",
+    "mcp==2.0.0",
+    "pydantic==2.13.4",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstaller==6.19.0",
+    "pytest==9.1.1",
+    "pytest-cov==7.1.0",
+]
+
+[tool.uv]
+package = false

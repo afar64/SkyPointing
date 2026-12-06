@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PluginDirectory Condition="'$(PluginDirectory)'==''">../../vendor/ifaverage_host</PluginDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="SDRSharp.Average" HintPath="$(PluginDirectory)/SDRSharp.Average.dll" />
+    <Reference Include="SDRSharp.Common" HintPath="$(PluginDirectory)/SDRSharp.Common.dll" />
+    <Reference Include="SDRSharp.Radio" HintPath="$(PluginDirectory)/SDRSharp.Radio.dll" />
+    <Reference Include="SDRSharp.PanView" HintPath="$(PluginDirectory)/SDRSharp.PanView.dll" />
+  </ItemGroup>
+</Project>

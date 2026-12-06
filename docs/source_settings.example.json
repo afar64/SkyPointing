@@ -1,0 +1,26 @@
+{
+  "slots": [
+    {
+      "mode": "远程 RTL-TCP",
+      "remote_host": "127.0.0.1",
+      "remote_port": "1234",
+      "center_hz": 1420405751.77,
+      "fs_mhz": "2.400",
+      "bw_mhz": "2.400",
+      "gain_db": "40",
+      "agc": false,
+      "geometry": "1180x820+0+30"
+    },
+    {
+      "mode": "远程 RTL-TCP",
+      "remote_host": "127.0.0.1",
+      "remote_port": "1235",
+      "center_hz": 1420405751.77,
+      "fs_mhz": "2.400",
+      "bw_mhz": "2.400",
+      "gain_db": "40",
+      "agc": false,
+      "geometry": "1180x820+1184+30"
+    }
+  ]
+}
