@@ -185,7 +185,7 @@ class PostStopFeedbackTests(unittest.TestCase):
             def wait(self, timeout=None):
                 if gimbal.stopped:
                     gimbal.post_stop_readings += 1
-                gimbal.latest = {**gimbal.latest, "t": time.time() + 0.001 * (gimbal.tick + 1)}
+                gimbal.latest = {**gimbal.latest, "t": time.time()}
                 gimbal.tick += 1
                 return self.is_set()
 
@@ -208,7 +208,7 @@ class PostStopFeedbackTests(unittest.TestCase):
             def stop(self):
                 self.stopped = True
                 self.latest = {**self.latest, "tilt": 35 if drift else 28.5,
-                               "t": time.time() + 0.001 * (self.tick + 1)}
+                               "t": time.time()}
 
         gimbal = Gimbal()
         host = SimpleNamespace(_events=queue.Queue())

@@ -77,7 +77,8 @@ class AppObservationAdapter:
         h=self.host;source=h.spectrum
         if h.ptz is None or not h.ptz.connected:raise TimeoutError('云台未连接')
         latest=h.ptz.latest
-        if latest is None or not 0<=time.time()-latest.get('t',0)<=1.5:raise TimeoutError('云台角度反馈过期，已停止运动')
+        issue = pm.feedback_issue(latest, time.time())
+        if issue:raise TimeoutError(f'云台{issue}，已停止运动')
         if source is None or not source.running or source.receiver is None or not source.receiver.initialized:
             raise TimeoutError('接收源已停止，等待恢复')
         if source.analysis_epoch!=self.epoch:raise ContextChanged('接收源已重开或配置已切换，请检查后手动继续')
@@ -103,8 +104,12 @@ class AppObservationAdapter:
                 if not night_at(at,lat,lon):raise ContextChanged('当前时刻已超出脚本巡天范围')
             return target_azel(job,at,lat,lon)
         self.geometry(job,time.time()+job.duration+job.settle+185.)
-        if self.scripted:
-            h._on_sky_select(dict(kind='star',name=job.name,ra=job.ra_deg,dec=job.dec_deg,mag=None))
+        if hasattr(h, 'chart') and hasattr(h, '_on_sky_select'):
+            ra, dec = (am.sun_ra_dec(am.julian_day(datetime.now(timezone.utc)))
+                       if job.kind=='sun' else (job.ra_deg,job.dec_deg))
+            selected = dict(kind='sun' if job.kind=='sun' else 'star',name=job.name,ra=ra,dec=dec,mag=None)
+            h.chart.set_selection(selected)
+            h._on_sky_select(selected)
         h._goto_stop=threading.Event();h._goto_state=None;h._pending_cal=None;h._goto_was_busy=True
         cal = pointing_snapshot(h._cfg)
         kwargs = {'strict_bounds': True} if self.scripted else {}
@@ -127,6 +132,8 @@ class AppObservationAdapter:
 
     def pointing(self,job):
         latest=self.host.ptz.latest
+        issue = pm.feedback_issue(latest, time.time())
+        if issue:raise TimeoutError(f'云台{issue}')
         mapping=self.host._az_el_from_pan_tilt(latest['pan'],latest['tilt'])
         if mapping is None:raise ContextChanged('云台尚未标定')
         return pm.separation(*mapping,*self.geometry(job,time.time())),latest['t']
@@ -193,7 +200,7 @@ class ObservationQueueMixin:
         self.observation_summary=tk.StringVar(value='选目标 → 停稳 → 真实 IF Average → 保存 → 下一目标')
         ttk.Label(box,textvariable=self.observation_summary,wraplength=wrap,style='Muted.TLabel').pack(fill='x')
         self._observation_window=None;self._observation_engine=None;self._observation_adapter=None
-        self._observation_load_error=None;self._observation_last_signature=None
+        self._observation_load_error=None
 
     def _queue_model(self):
         if self._observation_engine is None:
@@ -209,11 +216,37 @@ class ObservationQueueMixin:
         if self._observation_window is not None and self._observation_window.winfo_exists():
             self._observation_window.deiconify();self._observation_window.lift();return
         q=self._queue_model();w=tk.Toplevel(self);self._observation_window=w
-        self._observation_last_signature=None
-        w.title('多目标观测队列 · 真实 IF Average');w.geometry(f'{theme.px(1080)}x{theme.px(600)}')
-        w.minsize(theme.px(900),theme.px(480));theme.style_window(w)
-        w.protocol('WM_DELETE_WINDOW',w.withdraw)
-        form=ttk.Frame(w,padding=theme.px(8));form.pack(fill='x')
+        self._queue_rows = {}
+        self._plan_key = None
+        self._preview_rows = {}
+        self._queue_buttons = {}
+        w.title('观测队列 · 射电天文自动观测与频谱分析软件 V1.0')
+        w.geometry(f'{min(theme.px(1120), w.winfo_screenwidth()-24)}x{min(theme.px(660), w.winfo_screenheight()-90)}')
+        w.minsize(theme.px(910),theme.px(500))
+        theme.style_window(w)
+        w.protocol('WM_DELETE_WINDOW', w.withdraw)
+        style = ttk.Style(w)
+        style.configure('Queue.Treeview', rowheight=theme.px(34), background=theme.PANEL,
+                        fieldbackground=theme.PANEL, foreground=theme.TEXT, borderwidth=0)
+        style.configure('Queue.Treeview.Heading', padding=(4,theme.px(7)), foreground=theme.MUTED,
+                        background=theme.PANEL_ALT, font=(theme.UI_FONT,9,'bold'))
+        style.configure('Queue.Horizontal.TProgressbar', background=theme.ACCENT,
+                        troughcolor=theme.BORDER, borderwidth=0, thickness=theme.px(5))
+        header = ttk.Frame(w, padding=(theme.px(16),theme.px(12)))
+        header.pack(fill='x')
+        self.queue_metrics = []
+        for col, (label, weight) in enumerate([('当前目标',4),('队列进度',3),('模型角距',2),
+                                              ('停稳反馈',2),('有效曝光',2)]):
+            header.columnconfigure(col, weight=weight, uniform='stats')
+            ttk.Label(header,text=label,style='Muted.TLabel').grid(column=col,row=0,sticky='w')
+            var = tk.StringVar()
+            self.queue_metrics.append(var)
+            ttk.Label(header,textvariable=var,font=(theme.UI_FONT,11,'bold'),
+                      foreground=theme.ACCENT if not col else theme.TEXT).grid(column=col,row=1,sticky='w',pady=(2,8))
+        self.queue_progress = ttk.Progressbar(header, style='Queue.Horizontal.TProgressbar')
+        self.queue_progress.grid(row=2,column=0,columnspan=5,sticky='ew')
+        form=ttk.Frame(w,padding=(theme.px(12),theme.px(4)))
+        form.pack(fill='x')
         self.queue_fields={}
         for column,(key,label,value,width) in enumerate([
             ('duration','采集窗 s (1–120)','60',9),('settle','停稳 s','3',7),('min_altitude','最低仰角 °','5',8),
@@ -221,26 +254,78 @@ class ObservationQueueMixin:
             cell=ttk.Frame(form);cell.grid(row=0,column=column,padx=theme.px(4),sticky='w')
             ttk.Label(cell,text=label).pack(anchor='w');var=tk.StringVar(value=value);self.queue_fields[key]=var
             ttk.Entry(cell,textvariable=var,width=width).pack(fill='x')
-        ttk.Label(form,text='日期格式 YYYY-MM-DD HH:MM；每项重置插件平均。关闭任务窗仍运行，App重开后保持暂停。').grid(row=1,column=0,columnspan=5,sticky='w',pady=theme.px(4))
-        self.queue_target_var=tk.StringVar(value='在星图选择目标，然后添加；太阳使用实时坐标。')
-        ttk.Label(form,textvariable=self.queue_target_var).grid(row=2,column=0,columnspan=5,sticky='w')
-        tools=ttk.Frame(w,padding=(theme.px(8),0));tools.pack(fill='x')
+        self.queue_target_var=tk.StringVar()
+        ttk.Label(form,textvariable=self.queue_target_var,style='Section.TLabel').grid(
+            row=1,column=0,columnspan=5,sticky='w',pady=(theme.px(7),theme.px(4)),padx=4)
+        tools=ttk.Frame(w,padding=(theme.px(12),0))
+        tools.pack(fill='x')
         for label,command in [('添加星图目标',self._queue_add_selected),('添加太阳',lambda:self._queue_add_selected(True)),
-            ('预检（不转动）',self._queue_preview),('删除选中',self._queue_delete),('新建空计划',self._queue_new)]:
-            ttk.Button(tools,text=label,command=command).pack(side='left',padx=theme.px(3))
-        frame=ttk.Frame(w,padding=theme.px(8));frame.pack(fill='both',expand=True)
-        self.queue_tree=ttk.Treeview(frame,columns=('target','start','duration','state','attempts','exposure'),show='headings',height=12)
-        for key,label,width in [('target','目标',200),('start','最早开始（北京时间）',175),('duration','采集窗 s',90),
-            ('state','任务状态',100),('attempts','尝试次数',80),('exposure','有效曝光 s',110)]:
-            self.queue_tree.heading(key,text=label);self.queue_tree.column(key,width=theme.px(width),stretch=key=='target')
-        scroll=ttk.Scrollbar(frame,orient='vertical',command=self.queue_tree.yview)
-        self.queue_tree.configure(yscrollcommand=scroll.set);scroll.pack(side='right',fill='y');self.queue_tree.pack(fill='both',expand=True)
-        controls=ttk.Frame(w,padding=theme.px(8));controls.pack(fill='x')
-        for label,command in [('开始 / 继续',self._queue_start),('暂停',lambda:self._queue_pause()),('跳过当前',self._queue_skip),
-            ('停止队列',self._queue_stop)]:
-            ttk.Button(controls,text=label,command=command,style='Danger.TButton' if label=='停止队列' else 'TButton').pack(side='left',padx=theme.px(3))
-        self.queue_status_var=tk.StringVar();ttk.Label(w,textvariable=self.queue_status_var,padding=theme.px(8),wraplength=theme.px(1000)).pack(fill='x')
+                ('预检（不转动）',self._queue_preview),('上移',lambda:self._queue_move(-1)),
+                ('下移',lambda:self._queue_move(1)),('删除选中',self._queue_delete),('新建计划',self._queue_new)]:
+            btn = ttk.Button(tools,text=label,command=command,style='Small.TButton')
+            btn.pack(side='left',padx=theme.px(3))
+            self._queue_buttons[label] = btn
+        self.queue_preview_var = tk.StringVar()
+        ttk.Label(w,textvariable=self.queue_preview_var,padding=(theme.px(16),theme.px(7)),
+                  style='Muted.TLabel').pack(fill='x')
+        controls=ttk.Frame(w,padding=(theme.px(12),theme.px(9)))
+        controls.pack(side='bottom',fill='x')
+        for label,command in [('开始 / 继续',self._queue_start),('暂停',lambda:self._queue_pause()),
+                              ('跳过当前',self._queue_skip),('停止队列',self._queue_stop)]:
+            style_name = {'开始 / 继续':'Accent.TButton','停止队列':'Danger.TButton'}.get(label,'TButton')
+            btn = ttk.Button(controls,text=label,command=command,style=style_name)
+            btn.pack(side='left',padx=theme.px(3))
+            self._queue_buttons[label] = btn
+        ttk.Label(controls,text='关闭窗口后队列继续运行，重启后需手动继续',style='Muted.TLabel').pack(side='right')
+        self.queue_status_var=tk.StringVar()
+        ttk.Label(w,textvariable=self.queue_status_var,padding=(theme.px(16),theme.px(6)),
+                  wraplength=theme.px(860),style='Section.TLabel').pack(side='bottom',fill='x')
+        frame=ttk.Frame(w,padding=(theme.px(14),0))
+        frame.pack(fill='both',expand=True)
+        columns=[('num','序号',46),('target','观测目标',145),('start','最早开始 · 北京时间',152),
+                 ('duration','采集窗 s',76),('pose','预检 Az / El (°)',138),('state','执行状态',96),
+                 ('attempts','尝试',56),('exposure','有效曝光 s',96)]
+        tree=self.queue_tree=ttk.Treeview(frame,columns=[k for k,_,_ in columns],show='headings',
+                                        style='Queue.Treeview',selectmode='browse',height=7)
+        for key,label,width in columns:
+            anchor='w' if key=='target' else 'center'
+            tree.heading(key,text=label,anchor=anchor)
+            tree.column(key,width=theme.px(width),stretch=key=='target',anchor=anchor)
+        for tag,fg,bg in [('current',theme.ACCENT,theme.HOVER),('complete',theme.GOOD,theme.PANEL),
+                          ('skipped',theme.MUTED,theme.PANEL),('warning',theme.WARN,theme.PANEL),
+                          ('pending',theme.TEXT,theme.PANEL),('stripe',theme.TEXT,theme.PANEL_ALT)]:
+            tree.tag_configure(tag,foreground=fg,background=bg)
+        tree.bind('<<TreeviewSelect>>',lambda e:self._queue_button_states(self._queue_model()))
+        scroll=ttk.Scrollbar(frame,orient='vertical',command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y')
+        tree.pack(fill='both',expand=True)
         self._queue_render()
+
+    def _queue_button_states(self,q):
+        selection = self.queue_tree.selection()
+        pos = next((i for i,r in enumerate(q.jobs) if selection and r['id']==selection[0]), -1)
+        manual = not q.active and not q.adapter.scripted
+        editable = manual and pos >= q.index
+        pending = q.index < len(q.jobs)
+        enabled = {'上移':editable and pos>q.index, '下移':editable and pos+1<len(q.jobs),
+                   '删除选中':editable, '新建计划':not q.active, '添加太阳':manual,
+                   '添加星图目标':manual and self._selected is not None, '预检（不转动）':pending and not q.active,
+                   '开始 / 继续':pending and not q.active, '跳过当前':pending,
+                   '暂停':q.active, '停止队列':q.active}
+        for label,btn in self._queue_buttons.items():
+            if btn.instate(['disabled']) == enabled[label]:
+                btn.state(['!disabled'] if enabled[label] else ['disabled'])
+
+    def _queue_move(self,step):
+        try:
+            selected = self.queue_tree.selection()
+            if selected:
+                self._queue_model().move(selected[0],step)
+                self._queue_render()
+                self.queue_tree.see(selected[0])
+        except Exception as exc:
+            self._queue_ui_error(exc)
 
     def _queue_ui_error(self,exc):messagebox.showerror('观测队列',str(exc),parent=self._observation_window or self)
 
@@ -287,21 +372,40 @@ class ObservationQueueMixin:
             if not selected:return
             index=next(i for i,r in enumerate(q.jobs) if r['id']==selected[0])
             if index<q.index:raise ValueError('已完成任务保留用于结果溯源；可新建计划')
-            q.jobs.pop(index);q.persist();self._queue_render()
+            if q.adapter.scripted:raise ValueError('脚本计划不可编辑')
+            removed=q.jobs.pop(index)
+            try:
+                q.persist()
+            except Exception:
+                q.jobs.insert(index,removed)
+                raise
+            self._queue_render()
         except Exception as exc:self._queue_ui_error(exc)
 
     def _queue_preview(self):
         try:
-            q=self._queue_model();lines=[]
-            if not q.jobs:raise ValueError('请先添加目标')
-            at=time.time()
+            q = self._queue_model()
+            if q.active or q.index >= len(q.jobs):
+                raise ValueError('请先暂停并确认有待执行目标')
+            at = time.time()
+            estimates = {}
             for row in q.jobs[q.index:]:
-                job=ObservationJob(**row['spec']);at=max(at,job.not_before)
-                az,el=self._observation_adapter.geometry(job,at)
-                self._observation_adapter.geometry(job,at+185+job.duration+job.settle)
-                lines.append(f'{job.name}：Az {az:.1f}° El {el:.1f}° 可达（估算）')
-                at+=185+job.duration+job.settle
-            self.queue_status_var.set('；'.join(lines)+'。执行时逐次检查输入、反馈和限位。')
+                job = ObservationJob(**row['spec'])
+                at = max(at, job.not_before)
+                end = at + 185 + job.duration + job.settle
+                try:
+                    az,el = q.adapter.geometry(job,at)
+                    q.adapter.geometry(job,end)
+                    estimates[row['id']] = f'{az:.1f} / {el:.1f}'
+                except ValueError:
+                    estimates[row['id']] = '不可达'
+                at = end
+            self._preview_rows = estimates
+            valid = len(estimates) - list(estimates.values()).count('不可达')
+            stamp = datetime.now(LOCAL_ZONE).strftime('%H:%M:%S')
+            self.queue_preview_var.set(f'预检于 {stamp}    {valid} / {len(estimates)} 项可达    '
+                                       '方位与仰角为估算值，执行时重新检查反馈和限位')
+            self._queue_render()
         except Exception as exc:self._queue_ui_error(exc)
 
     def _queue_start(self):
@@ -330,7 +434,7 @@ class ObservationQueueMixin:
             if not previous.cancel_future.done():raise ValueError('上一测点尚未取消，请稍候')
             previous.cancel_future.result()
         reading=self.ptz.latest
-        if reading is None or not 0<=time.time()-reading.get('t',0)<=1.5:
+        if pm.feedback_issue(reading, time.time()):
             raise TimeoutError('没有新鲜的云台编码器反馈')
         rows=survey_plan(self._cfg,self._pan_limits,time.time() if at is None else at,reading=reading,**options)
         adapter=AppObservationAdapter(self)
@@ -385,27 +489,82 @@ class ObservationQueueMixin:
     def _queue_render(self):
         q=getattr(self,'_observation_engine',None)
         if q is None:return
-        summary=f"{STATE_LABELS.get(q.state,q.state)} · {min(q.index+1,len(q.jobs))}/{len(q.jobs)} · {q.reason}"
-        self.observation_summary.set(summary)
-        if self._observation_window is None or not self._observation_window.winfo_exists():return
-        selection=self._selected
-        self.queue_target_var.set('当前星图目标：'+(selection['name'] if selection else '未选择'))
-        self.queue_status_var.set((self._observation_load_error+'；' if self._observation_load_error else '')+summary)
-        rows=[]
-        for r in q.jobs:
-            job=ObservationJob(**r['spec']);result=r.get('result') or {}
-            when=datetime.fromtimestamp(job.not_before,LOCAL_ZONE).strftime('%Y-%m-%d %H:%M') if job.not_before else '按队列顺序立即'
-            rows.append((r['id'],(job.name,when,f'{job.duration:g}',STATE_LABELS.get(r['status'],r['status']),
-                r['attempts'],f"{result.get('effective_seconds',0):.3f}" if result else '--')))
-        signature=json.dumps(rows,ensure_ascii=False)
-        if signature==self._observation_last_signature:return
-        existing=set(self.queue_tree.get_children());ids={r[0] for r in rows}
-        for item in existing-ids:self.queue_tree.delete(item)
-        for index,(item,values) in enumerate(rows):
-            if item in existing:self.queue_tree.item(item,values=values)
-            else:self.queue_tree.insert('',tk.END,iid=item,values=values)
-            self.queue_tree.move(item,'',index)
-        self._observation_last_signature=signature
+        pending = q.index < len(q.jobs)
+        spec = q.jobs[q.index]['spec'] if pending else None
+        name = spec['name'] if pending else '—'
+        phase = STATE_LABELS.get(q.state,q.state)
+        summary = f'{phase}  ·  已处理 {q.index} / {len(q.jobs)}'
+        if pending:
+            summary += f'  ·  {name}'
+        if q.reason:
+            summary += '  ·  ' + q.reason
+        if self.observation_summary.get()!=summary:
+            self.observation_summary.set(summary)
+        if self._observation_window is None or not self._observation_window.winfo_exists():
+            return
+        def show(var,value):
+            if var.get()!=value:
+                var.set(value)
+        selection = self._selected
+        show(self.queue_target_var, '星图选中  ' + (selection['name'][:32] if selection else '未选择')
+             + '       开始时刻格式  YYYY-MM-DD HH:MM')
+        show(self.queue_status_var, (self._observation_load_error+'  ·  ' if self._observation_load_error else '')+summary)
+        plan = (q.run_id,tuple(r['id'] for r in q.jobs))
+        if self._plan_key != plan:
+            self._plan_key = plan
+            self._preview_rows = {}
+            self.queue_preview_var.set('预检会估算各目标开始和结束时的可达性，调整顺序后请重新预检')
+        measuring = q.state in ('settling','beginning','capturing','saving')
+        delta = f'{q.error_deg:.2f}°' if measuring and q.error_deg is not None else '—'
+        settled = '—'
+        if q.state=='settling':
+            elapsed = q.mono()-q.stable_since if q.stable_since is not None else 0.
+            settled = f'{q.stable_count} 次  {elapsed:.1f} s'
+        elif measuring:
+            settled = '已停稳'
+        exposure = q.effective_seconds if measuring else None
+        total = sum((r.get('result') or {}).get('effective_seconds',0.) for r in q.jobs)
+        metrics = [name if len(name)<=16 else name[:15]+'…',f'{q.index} / {len(q.jobs)}  ·  {phase}',
+                   delta,settled, f'{exposure:.3f} s' if exposure is not None else '—']
+        if not pending and q.jobs:
+            metrics[0] = f"已保存 {sum(r['status']=='complete' for r in q.jobs)} 项"
+            metrics[-1] = f'共 {total:.3f} s'
+        for var,value in zip(self.queue_metrics,metrics):
+            show(var,value)
+        self.queue_progress.configure(maximum=max(1,len(q.jobs)),value=q.index)
+        self._queue_button_states(q)
+        tree = self.queue_tree
+        old = self._queue_rows
+        for item in old.keys()-set(plan[1]):
+            tree.delete(item)
+            del old[item]
+        for i,r in enumerate(q.jobs):
+            item = r['id']
+            state = q.state if q.active and i==q.index else r['status']
+            preview = self._preview_rows.get(item,'—')
+            effective = exposure if i==q.index else (r.get('result') or {}).get('effective_seconds')
+            key = (i,state,preview,r['attempts'],effective)
+            if old.get(item)==key:
+                continue
+            s = r['spec']
+            when = datetime.fromtimestamp(s['not_before'],LOCAL_ZONE).strftime('%m-%d %H:%M') if s['not_before'] else '按顺序'
+            values = (i+1,s['name'],when,f"{s['duration']:g}",preview,STATE_LABELS.get(state,state),
+                      r['attempts'],f'{effective:.3f}' if effective is not None else '—')
+            if state in ('complete','skipped'):
+                tag = state
+            elif state=='retry_wait' or (state=='pending' and preview=='不可达'):
+                tag = 'warning'
+            elif i==q.index:
+                tag = 'current'
+            else:
+                tag = 'stripe' if i%2 else 'pending'
+            if item in old:
+                tree.item(item,values=values,tags=(tag,))
+                if old[item][0]!=i:
+                    tree.move(item,'',i)
+            else:
+                tree.insert('',i,iid=item,values=values,tags=(tag,))
+            old[item] = key
 
     def _queue_close(self):
         self._queue_stop()

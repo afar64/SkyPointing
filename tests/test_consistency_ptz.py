@@ -110,7 +110,7 @@ def test_hardware_limits_closed_loop_stays_on_same_pan_turn_and_stops_on_stall(m
     import app_settings
 
     clock = [100.]
-    monkeypatch.setattr(spw, 'time', SimpleNamespace(time=lambda: clock[0], strftime=time.strftime))
+    monkeypatch.setattr(spw, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0], strftime=time.strftime))
     monkeypatch.setattr(app_settings, 'application_directory', lambda: tmp_path)
 
     class Motor:

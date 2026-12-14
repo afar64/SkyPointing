@@ -63,6 +63,7 @@ def run(result_path):
             app=root;app.observatory=sky;app.windows=[source]
             app._survey_command=lambda *a:MultiSourceApp._survey_command(app,*a)
             inbox=SurveyInbox(runtime,{'pid':os.getpid(),'session_id':'1'*32},app._survey_command)
+            app.survey_inbox = inbox
             def exchange(action,**fields):
                 with ThreadPoolExecutor(max_workers=1) as client:
                     future=client.submit(rpc,inbox.path,action,**fields)
@@ -127,6 +128,8 @@ def run(result_path):
             simulated_mount_moves=moves,plugin_processed_ffts=bridge.request('status')['processed_ffts'])
     except Exception:report['error']=traceback.format_exc()
     finally:
+        if root is not None and getattr(root,'survey_inbox',None) is not None:
+            root.survey_inbox.close()
         if sky is not None:sky._on_close()
         if source is not None:source._on_close()
         if root is not None:root.destroy()

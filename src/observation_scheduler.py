@@ -53,7 +53,27 @@ class ObservationQueue:
         self.context=None;self.radio_config=None;self.history=[]
         self.future=self.watch=None;self.cancel_future=None;self.point_id=None
         self.config_id=None;self.last_watch=self.last_poll=0.;self.stage_started=0.
-        self.stable_since=None;self.stable_count=0;self.last_feedback=None
+        self._reset_progress()
+
+    def _reset_progress(self):
+        self.stable_since = self.last_feedback = self.error_deg = None
+        self.effective_seconds = None
+        self.stable_count = 0
+
+    def _read_pointing(self, job):
+        error, stamp = self.adapter.pointing(job)
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   and math.isfinite(v) for v in (error, stamp)) or error < 0 or stamp <= 0:
+            raise TimeoutError('指向角距或反馈时间无效')
+        if self.last_feedback is not None and stamp < self.last_feedback:
+            raise TimeoutError('编码器时间倒退')
+        self.error_deg = error
+        if error > 1.5:
+            raise TimeoutError('指向偏离目标超过 1.5°')
+        if stamp == self.last_feedback:
+            return False
+        self.last_feedback = stamp
+        return True
 
     @property
     def active(self):return self.state in self.ACTIVE
@@ -65,8 +85,34 @@ class ObservationQueue:
         if self.active:raise ValueError('请先暂停队列再编辑')
         if len(self.jobs)>=256:raise ValueError('每个计划最多256项')
         self.jobs.append(dict(id=uuid.uuid4().hex,spec=asdict(job),status='pending',attempts=0,retry_used=0,result=None))
+        previous = self.state
         if self.state=='complete':self.state='paused'
-        self.persist()
+        try:
+            self.persist()
+        except Exception:
+            self.jobs.pop()
+            self.state = previous
+            raise
+
+    def move(self, job_id, step):
+        """Reorder adjacent unfinished manual targets, keeping the saved prefix intact."""
+        if self.active or getattr(self.adapter, 'scripted', False):
+            raise ValueError('运行中或脚本计划不能调序')
+        if step not in (-1, 1):
+            raise ValueError('每次只可移动一项')
+        i = next((k for k, row in enumerate(self.jobs) if row['id'] == job_id), -1)
+        j = i + step
+        if not self.index <= i < len(self.jobs) or not self.index <= j < len(self.jobs):
+            raise ValueError('仅可调整待执行任务之间的顺序')
+        rows = self.jobs
+        if rows[i]['status'] != 'pending' or rows[j]['status'] != 'pending':
+            raise ValueError('只能移动待执行任务')
+        rows[i], rows[j] = rows[j], rows[i]
+        try:
+            self.persist()
+        except Exception:
+            rows[i], rows[j] = rows[j], rows[i]
+            raise
 
     def payload(self):
         return dict(schema_version=1,type='observation_queue',run_id=self.run_id,state=self.state,reason=self.reason,
@@ -94,6 +140,7 @@ class ObservationQueue:
                 self.adapter.validate_result(row['result'])
             clean.append(dict(id=row['id'],spec=asdict(job),status=status if status in ('complete','skipped') else 'pending',
                 attempts=max(0,min(100000,int(row.get('attempts',0)))),retry_used=0,result=row.get('result') if status=='complete' else None))
+        if len({row['id'] for row in clean}) != len(clean):raise ValueError('计划中存在重复任务编号')
         self.jobs=clean;self.run_id=run
         self.index=next((i for i,j in enumerate(clean) if j['status'] not in ('complete','skipped')),len(clean))
         self.context=data.get('context');self.radio_config=data.get('radio_config')
@@ -104,7 +151,23 @@ class ObservationQueue:
     def _set(self,state,reason=''):
         self.state=state;self.reason=reason
         self.history.append(dict(utc=datetime.fromtimestamp(self.utc(),timezone.utc).isoformat(),state=state,index=self.index,reason=reason))
-        self.history=self.history[-512:];self.persist()
+        self.history=self.history[-512:]
+        try:
+            self.persist()
+        except Exception as exc:
+            # A storage fault is not a pointing failure. Never retry a different job.
+            if self.active and (self.point_id or state in ('slewing', 'settling')):
+                try:
+                    self._halt()
+                except Exception as halt_exc:
+                    self.reason = f'保存队列失败：{exc}，停止失败：{halt_exc}'
+                    self.state = 'paused'
+                    raise
+            if self.index < len(self.jobs) and self.jobs[self.index]['status'] == 'running':
+                self.jobs[self.index]['status'] = 'pending'
+            self.state = 'paused'
+            self.reason = f'保存队列失败：{exc}，请检查存储并核对已保存的结果'
+            raise
 
     def start(self):
         if self.active:return
@@ -119,6 +182,7 @@ class ObservationQueue:
         if self.job.not_before<=self.utc():self.adapter.check(self.job)
         self.jobs[self.index]['retry_used']=0
         self.future=self.watch=None;self.point_id=None;self.config_id=None
+        self._reset_progress()
         self._set('waiting','等待任务时刻')
 
     def _halt(self):
@@ -159,11 +223,18 @@ class ObservationQueue:
     def tick(self):
         if not self.active:return
         try:self._tick()
-        except ContextChanged as exc:self.pause(str(exc))
+        except ContextChanged as exc:
+            try:
+                self.pause(str(exc))
+            except Exception as fault:
+                self.state = 'paused'
+                self.reason = f'{exc}，暂停失败：{fault}'
         except Exception as exc:
+            if not self.active:return
             try:self._retry(str(exc))
             except Exception:
-                self.adapter.halt();self.state='paused';self.reason='保存或取消失败：'+str(exc)
+                if self.active:
+                    self.state='paused';self.reason='保存或取消失败：'+str(exc)
 
     def _tick(self):
         now=self.mono();row=self.jobs[self.index];job=self.job
@@ -184,6 +255,7 @@ class ObservationQueue:
                 return
             self._check_status(self.future.result());self.future=None
             self.adapter.check(job);row['attempts']+=1
+            self._reset_progress()
             self.adapter.slew(job);row['status']='running';self.stage_started=now
             self.last_watch=now;self._set('slewing');return
         if self.state in ('slewing','settling'):
@@ -198,21 +270,24 @@ class ObservationQueue:
             motion=self.adapter.motion()
             if motion is None:return
             if not motion['arrived']:raise TimeoutError('转向未到位：'+motion.get('message',''))
-            self.stable_since=None;self.stable_count=0;self.last_feedback=None
+            self.stage_started = now
             self._set('settling');return
         if self.state=='settling':
-            error,stamp=self.adapter.pointing(job)
-            if error>1.5:raise TimeoutError('停稳时偏离目标超过1.5度')
-            if self.stable_since is None:self.stable_since=now
-            if stamp!=self.last_feedback:self.stable_count+=1;self.last_feedback=stamp
+            # Allow five extra seconds for the first sample and polling jitter.
+            if now - self.stage_started > job.settle + 5.:
+                raise TimeoutError('等待独立停稳反馈超时')
+            if not self._read_pointing(job):
+                return
+            if self.stable_since is None:
+                self.stable_since = now
+            self.stable_count += 1
             if now-self.stable_since<job.settle or self.stable_count<3:return
             self.point_id='q'+self.run_id+'_j'+row['id']+'_a'+str(row['attempts'])
             self.future=self.adapter.submit('begin',point_id=self.point_id,duration_seconds=job.duration,expected_config_id=self.config_id)
             self.stage_started=now;self._set('beginning');return
         if self.state in ('beginning','capturing'):
             self.adapter.check(job)
-            error,_=self.adapter.pointing(job)
-            if error>1.5:raise TimeoutError('目标漂移超出容差；重新指向后重采本测点')
+            self._read_pointing(job)
             if now-self.stage_started>job.duration+6:raise TimeoutError('IF Average采集超时')
             if self.future is None:
                 if now-self.last_poll>=.5:self.future=self.adapter.submit('poll',point_id=self.point_id);self.last_poll=now
@@ -222,6 +297,7 @@ class ObservationQueue:
             if data.get('config_id')!=self.config_id or data.get('point_id')!=self.point_id:
                 raise ContextChanged('插件返回了其他测点或配置')
             if data['state'] in ('failed','cancelled'):raise TimeoutError('采集失败：'+data.get('reason',''))
+            self.effective_seconds = data.get('effective_seconds')
             if data['state']=='collecting':
                 if self.state!='capturing':self._set('capturing')
                 self.reason=f"{data['frame_count']} FFT · 有效 {data['effective_seconds']:.3f}s"
@@ -235,4 +311,5 @@ class ObservationQueue:
             result=self.future.result();self.adapter.validate_result(result)
             row['result']=result;row['status']='complete';self.index+=1
             self.future=None;self.point_id=None
+            self._reset_progress()
             self._set('waiting' if self.index<len(self.jobs) else 'complete','上一任务已保存')

@@ -66,9 +66,10 @@ class LiveLine:
         self.layer, self.ax = layer, ax
         self._x = np.empty(0)
         self._y = np.empty(0)
-        self._item = layer.widget.create_line(0, 0, 0, 0, fill=color, width=max(1, int(width_px)),
-                                              state="hidden", tags=(LiveLayer.TAG,))
-        self._shown = False
+        self._style = dict(fill=color, width=max(1, int(width_px)), tags=(LiveLayer.TAG,))
+        self._item = layer.widget.create_line(0, 0, 0, 0, state="hidden", **self._style)
+        self._lines = [self._item]
+        self._visible_count = 0
         layer.add(self)
 
     def set_data(self, x, y) -> None:
@@ -82,36 +83,53 @@ class LiveLine:
     def get_ydata(self):
         return self._y
 
-    def _show(self, shown: bool) -> None:
-        if shown != self._shown:
-            self.layer.widget.itemconfigure(self._item, state="normal" if shown else "hidden")
-            self._shown = shown
+    def _show_segments(self, count):
+        canvas = self.layer.widget
+        for item in self._lines[count:self._visible_count]:
+            canvas.itemconfigure(item, state="hidden")
+        for item in self._lines[self._visible_count:count]:
+            canvas.itemconfigure(item, state="normal")
+        self._visible_count = count
 
     def redraw(self) -> None:
         x, y = self._x, self._y
-        if x.size < 2 or not self.ax.get_visible():
-            self._show(False)
+        if x.ndim != 1 or x.shape != y.shape or x.size < 2 or not self.ax.get_visible():
+            self._show_segments(0)
             return
         lo, hi = sorted(self.ax.get_xlim())
-        # Points inside the x limits plus one neighbour on each side.
-        first = max(int(np.searchsorted(x, lo, side="left")) - 1, 0)
-        last = min(int(np.searchsorted(x, hi, side="right")) + 1, x.size)
-        x, y = x[first:last], y[first:last]
-        finite = np.isfinite(y)
-        if finite.sum() < 2:
-            self._show(False)
-            return
-        x, y = x[finite], y[finite]
-        pts = self.ax.transData.transform(np.column_stack((x, y)))
+        # Use ascending frequency order without modifying the caller's arrays.
+        if x[0] > x[-1]:
+            x, y = x[::-1], y[::-1]
+        valid = np.isfinite(x) & np.isfinite(y)
+        if valid.all():
+            runs = ((0, x.size),)
+        else:
+            edges = np.flatnonzero(np.diff(valid, prepend=False, append=False))
+            runs = edges.reshape(-1, 2)
+        used = 0
+        canvas = self.layer.widget
         box = self.ax.bbox
-        np.clip(pts[:, 0], box.x0, box.x1, out=pts[:, 0])
-        np.clip(pts[:, 1], box.y0, box.y1, out=pts[:, 1])
-        tx, ty = self.layer.to_tk(pts[:, 0], pts[:, 1])
-        flat = np.empty(2 * len(tx))
-        flat[0::2] = tx
-        flat[1::2] = ty
-        self.layer.widget.coords(self._item, flat.tolist())
-        self._show(True)
+        for start, end in runs:
+            if end - start < 2:
+                continue
+            xx, yy = x[start:end], y[start:end]
+            if xx[0] > xx[-1]:
+                xx, yy = xx[::-1], yy[::-1]
+            if xx[-1] < lo or xx[0] > hi:
+                continue
+            first = max(int(np.searchsorted(xx, lo)) - 1, 0)
+            last = int(np.searchsorted(xx, hi, side="right")) + 1
+            pts = self.ax.transData.transform(np.column_stack((xx[first:last], yy[first:last])))
+            np.clip(pts[:, 0], box.x0, box.x1, out=pts[:, 0])
+            np.clip(pts[:, 1], box.y0, box.y1, out=pts[:, 1])
+            tx, ty = self.layer.to_tk(pts[:, 0], pts[:, 1])
+            flat = np.empty(2 * len(tx))
+            flat[0::2], flat[1::2] = tx, ty
+            if used == len(self._lines):
+                self._lines.append(canvas.create_line(0, 0, 0, 0, state="hidden", **self._style))
+            canvas.coords(self._lines[used], flat.tolist())
+            used += 1
+        self._show_segments(used)
 
 
 class LiveMarker:

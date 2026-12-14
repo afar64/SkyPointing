@@ -8,6 +8,7 @@ such as the RK3562 spectrum daemon.
 from __future__ import annotations
 
 import json
+import math
 import queue
 import threading
 import time
@@ -424,14 +425,33 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
         strip = ttk.Frame(self, style="Bar.TFrame", padding=(pad, theme.px(5)))
         strip.pack(side=tk.TOP, fill=tk.X)
-        for key, label in (
-            ("peak", "峰值"), ("floor", "噪声底"), ("rbw", "RBW"), ("rate", "采样率"),
-            ("iq", "IQ RMS"), ("clip", "削波"), ("drops", "丢块 / 显示跳帧"), ("fps", "显示 FPS"),
+        # Reserve stable column widths so changing FFT values do not move
+        # neighbouring metrics or force the plot to resize on every frame.
+        cells = []
+        for key, label, width in (
+            ("peak", "峰值", 29), ("floor", "噪声底", 12), ("rbw", "RBW", 21),
+            ("rate", "接收速率", 15), ("iq", "IQ RMS", 26), ("clip", "削波", 11),
+            ("drops", "丢块 / 显示跳帧", 16), ("fps", "显示 FPS", 17),
         ):
             cell = ttk.Frame(strip, style="Bar.TFrame")
-            cell.pack(side=tk.LEFT, padx=(0, theme.px(22)))
             ttk.Label(cell, text=label, style="Metric.TLabel").pack(anchor=tk.W)
-            ttk.Label(cell, textvariable=self.metric_vars[key], style="MetricValue.TLabel").pack(anchor=tk.W)
+            ttk.Label(cell, textvariable=self.metric_vars[key], width=width,
+                      style="MetricValue.TLabel").pack(anchor=tk.W)
+            cells.append(cell)
+
+        def layout_metrics(event):
+            columns = 8 if event.width >= theme.px(1190) else 4
+            if getattr(strip, "_cols", None) == columns:
+                return
+            strip._cols = columns
+            for col in range(8):
+                strip.columnconfigure(col, weight=int(col < columns))
+            for i, cell in enumerate(cells):
+                cell.grid(row=i//columns, column=i%columns, sticky="w", pady=theme.px(1))
+
+        strip.bind("<Configure>", layout_metrics)
+        for i, cell in enumerate(cells):
+            cell.grid(row=i//4, column=i%4, sticky="w")
         ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
 
         status = ttk.Frame(self, style="App.TFrame", padding=(pad, theme.px(4)))
@@ -1973,6 +1993,18 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         self._fps_frames = 0
         self._fps_since = time.perf_counter()
 
+    @staticmethod
+    def _display_metrics(freq, power, center_hz, bin_hz):
+        """Keep masked channels out of on-screen peak and floor readouts."""
+        valid = np.isfinite(freq) & np.isfinite(power)
+        if not valid.any():
+            return "—", "—"
+        off_dc = valid & (np.abs(freq * 1e6 - center_hz) > max(10_000., 5. * bin_hz))
+        indices = np.flatnonzero(off_dc if off_dc.any() else valid)
+        i = indices[np.argmax(power[indices])]
+        floor = np.percentile(power[valid], 20)
+        return f"{freq[i]:.6f} MHz  {power[i]:.1f} dB", f"{floor:.1f} dB"
+
     def _draw_plots(self) -> None:
         render_started = time.perf_counter()
         now = render_started
@@ -2034,16 +2066,9 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         else:
             freq_plot = np.linspace(freq_display[0], freq_display[-1], target_bins)
         power_plot = self.display_spectrum.astype(np.float32, copy=False)
-        offset_plot = (freq_plot * 1e6) - self.center_hz
-        non_dc_mask = np.abs(offset_plot) > max(10_000.0, 5.0 * bin_hz)
-        if np.any(non_dc_mask):
-            non_dc_indices = np.flatnonzero(non_dc_mask)
-            peak_idx = int(non_dc_indices[np.argmax(power_plot[non_dc_mask])])
-        else:
-            peak_idx = int(np.argmax(power_plot))
-        peak_mhz = float(freq_plot[peak_idx])
-        peak_db = float(power_plot[peak_idx])
-        noise_floor = float(np.percentile(power_plot, 20))
+        peak, floor = self._display_metrics(freq_plot, power_plot, self.center_hz, bin_hz)
+        self._set_metric("peak", peak)
+        self._set_metric("floor", floor)
         self.spec_line.set_data(freq_plot, power_plot)
         self._update_cursor2_draw(freq_plot, power_plot)
         self.default_spec_xlim = (float(freq_display[0]), float(freq_display[-1]))
@@ -2155,8 +2180,6 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
                 self.ax_time.set_ylim(*time_ylim)
                 self._time_ylim_state = time_ylim
                 layout_changed = True
-            self._set_metric("peak", f"{peak_mhz:.6f} MHz  {peak_db:.1f} dB")
-            self._set_metric("floor", f"{noise_floor:.1f} dB")
             self._set_metric("iq", f"{iq_rms:.0f}  (DC {i_mean:+.1f}/{q_mean:+.1f})")
             self._set_metric("clip", f"{clip_pct:.3f} %")
             self._last_time_plot_time = now
@@ -2381,7 +2404,9 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
 
     @staticmethod
     def _nearest_index(sorted_x: np.ndarray, value: float) -> int:
-        """Index of the element nearest ``value`` in an ascending array."""
+        """Find the closest sample on either monotonic frequency axis."""
+        if sorted_x[0] > sorted_x[-1]:
+            return len(sorted_x)-1-SpectrumWindow._nearest_index(sorted_x[::-1], value)
         idx = int(np.searchsorted(sorted_x, value))
         if idx <= 0:
             return 0
@@ -2402,6 +2427,9 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         idx = self._nearest_index(xdata, freq_mhz)
         cursor_freq = float(xdata[idx])
         cursor_amp = float(ydata[idx])
+        if not math.isfinite(cursor_amp):
+            self._hide_spec_cursor()
+            return
         raw_amp = cursor_amp
         with self.analysis_lock:
             latest = self.latest_fft
@@ -2459,6 +2487,10 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
             self.cursor2_text.set_visible(False)
             return
         idx = self._nearest_index(np.asarray(freq_mhz), target_mhz)
+        if not math.isfinite(target_mhz) or not np.isfinite(power_db[idx]):
+            self.cursor2_marker.set_visible(False)
+            self.cursor2_text.set_visible(False)
+            return
         cf = float(freq_mhz[idx])
         ca = float(power_db[idx])
         ylim = self.ax_spec.get_ylim()

@@ -475,7 +475,7 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         super().__init__(master)
         self._open_spectrum = open_spectrum
         self.observatory = open_spectrum is not None
-        self.title("射电观测台" if self.observatory else "星图 / 云台指向")
+        self.title("射电天文自动观测与频谱分析软件 V1.0" if self.observatory else "星图 / 云台指向")
         theme.style_window(self)
         if self.observatory:
             width = min(theme.px(1420), self.winfo_screenwidth() - theme.px(20))
@@ -586,8 +586,8 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
     def _build_workspace_header(self) -> None:
         bar = ttk.Frame(self, style="Bar.TFrame", padding=(theme.px(16), theme.px(9)))
         bar.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(bar, text="射电观测台", font=(theme.UI_FONT, 15, "bold")).pack(side=tk.LEFT)
-        ttk.Label(bar, text="21 cm", style="MetricValue.TLabel").pack(side=tk.LEFT, padx=theme.px(14))
+        ttk.Label(bar, text="射电天文自动观测与频谱分析软件", font=(theme.UI_FONT, 13, "bold")).pack(side=tk.LEFT)
+        ttk.Label(bar, text="V1.0  /  21 cm", style="MetricValue.TLabel").pack(side=tk.LEFT, padx=theme.px(14))
         self.spectrum_btn = ttk.Button(bar, text="频谱与积分", command=self._open_spectrum)
         self.spectrum_btn.pack(side=tk.RIGHT)
         self.diagnostics_btn = ttk.Button(bar, text="复制诊断地址", command=self._copy_diagnostics_address)
@@ -640,6 +640,14 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             self.chart = DssSkyChart(left, texture_path=bundle_root() / "DSS2_J2000.jpg", **options)
         else:
             self.chart = sky_chart.SkyChart(left, **options)
+        strip = ttk.Frame(left, padding=(theme.px(10), theme.px(7)))
+        strip.pack(side=tk.BOTTOM, fill=tk.X)
+        self.pose_status = tk.StringVar(value="天线未连接")
+        self.pose_delta = tk.StringVar(value="请选择目标")
+        ttk.Label(strip, textvariable=self.pose_delta, style="Section.TLabel").pack(side=tk.RIGHT)
+        ttk.Label(strip, textvariable=self.pose_status).pack(side=tk.LEFT)
+        ttk.Button(strip, text="观测队列", style="Small.TButton",
+                   command=self._open_observation_queue).pack(side=tk.LEFT, padx=theme.px(10))
         self.chart.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         if self.observatory:
             return
@@ -808,7 +816,9 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             travel_text = '行程限位：硬件'
         else:
             lo, hi = tilt_limits
-            travel_text = f"编码器行程：pan {self._cfg.get('pan_block_low')}～{self._cfg.get('pan_block_high')}°；tilt {lo:g}～{hi:g}°"
+            low, high = self._pan_limits.get('low'), self._pan_limits.get('high')
+            pan_text = f"{low:g}～{high:g}°" if None not in (low, high) else "未设完整限位"
+            travel_text = f"编码器行程  水平 {pan_text}   俯仰 {lo:g}～{hi:g}°"
         ttk.Label(jog,text=travel_text,
                   style='Muted.TLabel',wraplength=wrap).pack(anchor='w')
         jog_pad = ttk.Frame(jog)
@@ -967,10 +977,12 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         feedback = None
         if latest is not None:
             pan, tilt = latest["pan"], latest["tilt"]
-            age = max(0.0, time.time() - latest["t"])
-            current = self._az_el_from_pan_tilt(pan, tilt)
+            now = time.time()
+            age = now - latest["t"]
+            issue = pm.feedback_issue(latest, now, READING_STALE_S)
+            current = None if issue else self._az_el_from_pan_tilt(pan, tilt)
             feedback = {"pan_deg": pan, "tilt_deg": tilt, "age_seconds": round(age, 3),
-                        "stale": age > READING_STALE_S, "sampled_at_unix": latest["t"],
+                        "stale": bool(issue), "sampled_at_unix": latest["t"],
                         "mapped": {"az_deg": current[0], "el_deg": current[1]} if current else None}
 
         scan = {"type": None, "phase": "idle", "point_index": None, "point_count": None}
@@ -1178,13 +1190,12 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         if self.ptz is None or not self.ptz.connected:
             messagebox.showerror(title, "请先连接云台", parent=self)
             return None
-        if self.ptz.latest is None:
-            messagebox.showerror(title, "尚未读到云台角度，请稍候再试", parent=self)
+        reading = self.ptz.latest
+        issue = pm.feedback_issue(reading, time.time(), READING_STALE_S)
+        if issue:
+            messagebox.showerror(title, f"云台{issue}，请等待有效读数后再标定", parent=self)
             return None
-        if time.time() - self.ptz.latest["t"] > READING_STALE_S:
-            messagebox.showerror(title, "云台角度读数已过期，请等待新读数后再标定", parent=self)
-            return None
-        return self.ptz.latest
+        return reading
 
     def _calibrate_sun(self) -> None:
         latest = self._ptz_reading("太阳校准")
@@ -1439,6 +1450,10 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             return
         az, el = self._target_azel(self._selected)
         text = target_text(self._selected, az, el)
+        if hasattr(self, "pose_delta"):
+            pose = getattr(self, "_mapped_pose", None)
+            delta = f"{pm.separation(*pose, az, el):.2f}°" if pose else "—"
+            self.pose_delta.set(f"目标 {az:.1f}° / {el:.1f}°    模型角距 {delta}")
         if text != self.target_var.get():
             self.target_var.set(text)
         state = tk.NORMAL if el > 0 and not self._goto_busy() else tk.DISABLED
@@ -1623,7 +1638,7 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
                 self._goto_state['command_id'] = command_id
             log(str(exc))
             return
-        deadline = time.time() + GOTO_TIMEOUT_S
+        deadline = time.monotonic() + GOTO_TIMEOUT_S
         log(f"开始转向 {name}")
         motion_pending = False
         stopped_at = -math.inf
@@ -1648,19 +1663,13 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         outcome = "转向超时/取消，已停止"
         arrived = False
 
-        def angular_sep(a_az: float, a_el: float, b_az: float, b_el: float) -> float:
-            d = (math.sin(math.radians(a_el)) * math.sin(math.radians(b_el))
-                 + math.cos(math.radians(a_el)) * math.cos(math.radians(b_el))
-                 * math.cos(math.radians(a_az - b_az)))
-            return math.degrees(math.acos(max(-1.0, min(1.0, d))))
-
         def pointing_error(pan: float, tilt: float, t_az: float, t_el: float) -> float | None:
             """Separation between the achieved sky direction (encoder +
             calibration) and the requested target direction."""
             mapping = az_el_from_pan_tilt(cal, pan, tilt)
             if mapping is None:
                 return None
-            return angular_sep(mapping[0], mapping[1], t_az, t_el)
+            return pm.separation(*mapping, t_az, t_el)
 
         if target_encoder is not None and not strict_bounds:
             raise ValueError('编码器定位需要脚本闭环模式')
@@ -1680,28 +1689,28 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         except Exception:
             pass
         try:
-            while not stop.is_set() and time.time() < deadline:
+            while not stop.is_set() and time.monotonic() < deadline:
                 latest = ptz.latest
-                age = time.time() - latest["t"] if latest is not None else math.inf
-                if age > READING_STALE_S:
+                now = time.time()
+                issue = pm.feedback_issue(latest, now, READING_STALE_S)
+                if issue in ('等待反馈', '反馈过期'):
                     if motion_pending:    # never keep moving blind
                         stop_motion()
                     settled = 0
                     settle_origin = None
-                    if latest is not None and age > READING_LOST_S:
+                    if latest is not None and now - latest["t"] > READING_LOST_S:
                         outcome = "云台角度读数中断，已停止"
                         break
                     stop.wait(GOTO_STEP_S)
                     continue
-                if last_t is not None and latest["t"] <= last_t:   # require a newer encoder sample
+                if issue or (last_t is not None and latest["t"] < last_t):
+                    stop_motion()
+                    outcome = f"云台{issue or '反馈时间倒退'}，已停止"
+                    break
+                if latest["t"] == last_t:
                     stop.wait(GOTO_STEP_S / 4)
                     continue
                 last_t = latest["t"]
-                if hardware_limits and not all(_finite(latest.get(axis)) and 0 <= latest[axis] < 360
-                                               for axis in ('pan', 'tilt')):
-                    stop_motion()
-                    outcome = '云台角度反馈无效，已停止'
-                    break
                 if strict_bounds and not hardware_limits:
                     tilt_low,tilt_high=configured_tilt_limits(cal)
                     if not (limits['low']<=latest['pan']<=limits['high'] and tilt_low<=latest['tilt']<=tilt_high):
@@ -1835,7 +1844,9 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
                         trace(f"到达检测 {name}: pan={latest['pan']:.2f} "
                               f"tilt={latest['tilt']:.2f} 残差 d_pan={d_pan:+.2f} "
                               f"d_tilt={d_tilt:+.2f} 指向偏移={off}")
-                        if off is not None and off > 3.0:
+                        if target_encoder is None and (off is None or not math.isfinite(off)):
+                            outcome = "缺少有效的指向标定，无法确认到位"
+                        elif off is not None and off > 3.0:
                             outcome = (f"已停止但指向偏离 {name} {off:.1f}°"
                                        f"（残差已达标，标定或角度读数不一致，请重新标定）")
                         else:
@@ -1968,7 +1979,7 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             return False
         ptz = self.ptz
         latest = getattr(ptz, 'latest', None)
-        if latest is None or time.time() - latest.get('t', 0) > READING_STALE_S:
+        if pm.feedback_issue(latest, time.time(), READING_STALE_S):
             self._jog_mask = 0
             self._events.put('手动微调已停止：没有新鲜角度反馈')
             return False
@@ -2124,12 +2135,12 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         "方位过一会儿就歪了" into hard evidence (encoder drift, a slipped
         mount, or a bus mis-parse)."""
         ptz = self.ptz
-        if ptz is None or not ptz.connected or ptz.latest is None:
+        latest = ptz.latest if ptz is not None and ptz.connected else None
+        if pm.feedback_issue(latest, time.time(), READING_STALE_S):
             self._drift_ref = None
             return
         idle = (not self._goto_busy() and self._jog_mask == 0
                 and self._survey is None and not self.track_var.get())
-        latest = ptz.latest
         reading = (float(latest["pan"]), float(latest["tilt"]), float(latest["t"]))
         if not idle:
             self._drift_ref = None      # commanded motion is not drift
@@ -2692,26 +2703,33 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
     def _update_pointing(self) -> None:
         ptz = self.ptz
         latest = ptz.latest if ptz is not None and ptz.connected else None
-        stale = latest is not None and time.time() - latest.get("t", time.time()) > READING_STALE_S
-        if stale != getattr(self, "_shown_stale", False):
-            self._shown_stale = stale
-            self._last_ptz = None           # redraw the readout with/without the flag
-        # Redraws cost a frame of the sky chart; only on a new reading.
-        if latest == self._last_ptz:
+        issue = pm.feedback_issue(latest, time.time(), READING_STALE_S)
+        if ptz is None or not ptz.connected:
+            issue = "未连接"
+        if issue != getattr(self, "_pose_issue", None) or latest != self._last_ptz:
+            self._pose_issue = issue
+        else:
             return
-        self._last_ptz = dict(latest) if latest is not None else None
-        if latest is None:
-            self.raw_var.set("pan/tilt：--")
+        self._mapped_pose = None
+        self._last_ptz = dict(latest) if not issue or issue == "反馈过期" else None
+        if issue:
+            self.raw_var.set(f"编码器  {issue}")
             self.point_var.set("指向：--")
+            if hasattr(self, "pose_status"):
+                self.pose_status.set(f"天线  ·  {issue}")
             self.chart.set_antenna(None)
             return
-        self.raw_var.set(f"pan/tilt：{latest['pan']:.2f}° / {latest['tilt']:.2f}°"
-                         + ("（读数过期）" if stale else ""))
+        self.raw_var.set(f"编码器  {latest['pan']:.2f}° / {latest['tilt']:.2f}°")
         mapping = self._az_el_from_pan_tilt(latest["pan"], latest["tilt"])
-        if mapping is None:
+        if mapping is None or not all(_finite(v) for v in mapping):
             self.point_var.set("指向：未标定")
+            if hasattr(self, "pose_status"):
+                self.pose_status.set("天线  ·  请检查标定")
             self.chart.set_antenna(None)
             return
+        self._mapped_pose = mapping
+        if hasattr(self, "pose_status"):
+            self.pose_status.set(f"天线  Az {mapping[0]:.1f}°   El {mapping[1]:.1f}°")
         az, el = mapping
         jd = am.julian_day(_utc_now())
         ra, dec = am.alt_az_to_ra_dec(az, el, self._site_lat(), am.lst_deg(jd, self._site_lon()))

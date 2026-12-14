@@ -94,7 +94,10 @@ class WaterfallArtist(Artist):
         y_lo, y_hi = ylim
         # Data column under the centre of each screen column.
         px_freq = x_lo + (np.arange(width) + 0.5) * ((x_hi - x_lo) / width)
-        col = np.floor((px_freq - f_lo) / max(f_hi - f_lo, 1e-12) * cols).astype(np.int64)
+        span = f_hi - f_lo
+        if span == 0:
+            return np.zeros((height, width, 4), dtype=np.uint8)
+        col = np.floor((px_freq - f_lo) / span * cols).astype(np.int64)
         col_ok = (col >= 0) & (col < cols)
         np.clip(col, 0, cols - 1, out=col)
         px_row = y_lo + (np.arange(height) + 0.5) * ((y_hi - y_lo) / height)

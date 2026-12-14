@@ -34,6 +34,25 @@ def _angles(v):
             math.degrees(math.atan2(v[2], math.hypot(v[0], v[1]))))
 
 
+def feedback_issue(reading, now, max_age=1.5):
+    """Validate a complete sample from either transport, using its host timestamp."""
+    if reading is None:
+        return '等待反馈'
+    if not isinstance(reading, dict):
+        return '反馈无效'
+    for field in ('pan', 'tilt', 't'):
+        value = reading.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            return '反馈无效'
+    if not (0 <= reading['pan'] < 360 and 0 <= reading['tilt'] < 360):
+        return '角度越界'
+    if reading['t'] > now:
+        return '反馈时间超前'
+    if reading['t'] <= 0 or now - reading['t'] > max_age:
+        return '反馈过期'
+    return None
+
+
 def separation(az1, el1, az2, el2):
     a, b = _vector(az1, el1), _vector(az2, el2)
     return math.degrees(math.atan2(float(np.linalg.norm(np.cross(a, b))), float(a @ b)))

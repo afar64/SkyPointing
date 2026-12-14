@@ -67,7 +67,7 @@ def test_bounded_pan_arc_never_takes_a_shortcut_outside_the_limits(tmp_path):
     gimbal.move, gimbal.stop = move, lambda: None
     class Clock(threading.Event):
         def wait(self, timeout=None):
-            gimbal.latest = dict(gimbal.latest, t=gimbal.latest['t']+.001)
+            gimbal.latest = dict(gimbal.latest, t=time.time())
             return self.is_set()
     host = SimpleNamespace(_events=queue.Queue())
     cal = dict(pan_c=0, tilt_c=0, az_c=0, el_c=0)
@@ -92,7 +92,7 @@ def test_rerouting_keeps_reversed_encoder_command_polarity(tmp_path):
         def wait(self, timeout=None):
             if len(gimbal.commands) > 1500:
                 self.set()
-            gimbal.latest = dict(gimbal.latest, t=gimbal.latest['t']+.001)
+            gimbal.latest = dict(gimbal.latest, t=time.time())
             return self.is_set()
     host = SimpleNamespace(_events=queue.Queue())
     cal = dict(pan_c=0, tilt_c=0, az_c=0, el_c=0, pan_drive_sign=-1)
@@ -113,7 +113,7 @@ def test_worker_uses_multipt_model_and_reports_model_residual(tmp_path):
 
     class Clock(threading.Event):
         def wait(self, timeout=None):
-            gimbal.latest = dict(gimbal.latest, t=gimbal.latest['t']+.001)
+            gimbal.latest = dict(gimbal.latest, t=time.time())
             return self.is_set()
 
     host = SimpleNamespace(_events=queue.Queue())

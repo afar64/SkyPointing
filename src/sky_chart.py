@@ -533,8 +533,8 @@ class SkyChart(tk.Canvas):
                 self.create_oval(p[0] - 2.2 * r, p[1] - 2.2 * r, p[0] + 2.2 * r, p[1] + 2.2 * r,
                                  fill="#4a4426", outline="")
                 self.create_oval(p[0] - r, p[1] - r, p[0] + r, p[1] + r, fill=SUN_COLOR, outline="")
-                self.create_text(p[0], p[1] + 2.6 * r, text="太阳", fill=SUN_COLOR,
-                                 font=self._fonts["star"], anchor="n")
+                self.create_text(p[0], p[1] - 2.6 * r, text="太阳", fill=SUN_COLOR,
+                                 font=self._fonts["star"], anchor="s")
         if self.gc_enu[2] > 0.0:
             p = self._point(self.gc_enu)
             if p:
@@ -549,7 +549,38 @@ class SkyChart(tk.Canvas):
             return None
         return self.H @ sp.radec_to_vec(sel["ra"], sel["dec"])
 
+    def _pointing_label(self, p, text, color, side):
+        """Prefer opposite sides for the target and antenna, even near an edge."""
+        font = self._fonts["star"]
+        width, height = self._view[3:]
+        line = font.metrics("linespace") + 4
+        pad = 5 * self._px
+        while len(text) > 3 and font.measure(text) > width - 2 * pad:
+            text = text[:-3] + "…"
+        half = font.measure(text) / 2
+        x = max(pad + half, min(width - pad - half, p[0]))
+        # These two readouts take priority over catalog labels. Lay down a
+        # dark backing, and avoid the other readout and the corner legends.
+        reserved = self._overlay_boxes()
+        if side > 0 and getattr(self, "_target_box", None):
+            reserved.append(self._target_box)
+        for sign in (side, -side):
+            for step in range(4):
+                y = p[1] + sign * (24 * self._px + line / 2 + step * (line + pad))
+                box = (x-half-3, y-line/2, x+half+3, y+line/2)
+                if box[1] < pad or box[3] > height - pad:
+                    continue
+                if any(box[0]<b[2] and box[2]>b[0] and box[1]<b[3]+pad
+                       and box[3]>b[1]-pad for b in reserved):
+                    continue
+                if side < 0:
+                    self._target_box = box
+                self.create_rectangle(*box, fill=theme.BG, outline="")
+                self.create_text(x, y, text=text, fill=color, font=font)
+                return
+
     def _draw_selection(self) -> None:
+        self._target_box = None
         enu = self._selection_enu()
         if enu is None:
             return
@@ -561,8 +592,7 @@ class SkyChart(tk.Canvas):
                              width=max(1, round(1.6 * self._px)))
             az, el = sp.vec_to_azel(enu)
             text = f"{self.selection['name']}  Az {az:.1f}° El {el:.1f}°"
-            self.create_text(p[0], p[1] - r - 3 * self._px, text=text, fill=SELECT_COLOR,
-                             font=self._fonts["star"], anchor="s")
+            self._pointing_label(p, text, SELECT_COLOR, -1)
         else:
             self._edge_arrow(enu, SELECT_COLOR, self.selection["name"])
 
@@ -580,8 +610,7 @@ class SkyChart(tk.Canvas):
                 self.create_line(p[0] + dx * (r - g), p[1] + dy * (r - g), p[0] + dx * (r + g),
                                  p[1] + dy * (r + g), fill=ANTENNA_COLOR, width=lw)
             az, el = self.antenna_azel
-            self.create_text(p[0] + r + 4 * self._px, p[1] + r, text=f"天线 Az {az:.1f}° El {el:.1f}°",
-                             fill=ANTENNA_COLOR, font=self._fonts["star"], anchor="nw")
+            self._pointing_label(p, f"天线  Az {az:.1f}° El {el:.1f}°", ANTENNA_COLOR, 1)
         else:
             self._edge_arrow(enu, ANTENNA_COLOR, "天线")
 
