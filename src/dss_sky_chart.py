@@ -14,7 +14,7 @@ import theme
 from telescope_coordinates import j2000_to_date_matrix
 
 SKY_OUTSIDE = "#080c12"
-GRID = "#4b5f74"
+GRID = "#35485b"
 PHOTO_MAX_SIDE = 840
 
 
@@ -60,6 +60,7 @@ class DssSkyChart(sc.SkyChart):
             pass
         kwargs.setdefault("background", SKY_OUTSIDE)
         super().__init__(*args, **kwargs)
+        self._fonts["con"].configure(size=9, slant="roman")
         self.reset_view()
 
     def _catalog_to_horizon(self, horizon, at):
@@ -111,12 +112,55 @@ class DssSkyChart(sc.SkyChart):
     def _draw_constellation_names(self):
         self._constellation_hits = super()._draw_constellation_names(max_fov=180.0)
 
+    def _place_label(self, x, y, text, font, line_h, color, anchor="w"):
+        # Keep a clear annulus around the compass. Give labels breathing room
+        # without increasing the clickable area of a constellation name.
+        if self.all_sky:
+            cx, cy, radius = self._view[:3]
+            half = font.measure(text) / 2
+            mid = x + half if anchor == "w" else x
+            if math.hypot(abs(mid - cx) + half, abs(y - cy) + line_h / 2) > radius - 3:
+                return False
+            if font is self._fonts["con"]:
+                color = "#94b6d1"
+                gap = theme.px(19 if radius > theme.px(195) else 6)
+                for left, top, right, bottom in self._labels:
+                    if (x + half + gap > left and x - half - gap < right
+                            and top - gap < y + line_h / 2 and bottom + gap > y - line_h / 2):
+                        return False
+        return super()._place_label(x, y, text, font, line_h, color, anchor)
+
+    def _draw_horizon(self):
+        if not self.all_sky:
+            return super()._draw_horizon()
+        cx, cy, radius = self._view[:3]
+        outer = radius + theme.px(10)
+        for r, color in ((radius, "#4e7690"), (outer, "#23394b")):
+            self.create_oval(cx-r, cy-r, cx+r, cy+r, outline=color)
+        # A screen-space compass must rotate with the actual horizon.
+        step = 2 if radius > theme.px(185) else 5
+        angles = np.arange(0, 360, step)
+        xy, _ = self._project(sp.azel_to_vec(angles, 0.0))
+        for a, (x, y) in zip(angles, xy):
+            dx, dy = (x - cx) / radius, (y - cy) / radius
+            length = theme.px(9 if a % 30 == 0 else 6 if a % 10 == 0 else 3)
+            self.create_line(x, y, x + dx*length, y + dy*length,
+                             fill="#80bad5" if a % 30 == 0 else "#385569")
+            if a % 30 or (radius < theme.px(140) and a % 90):
+                continue
+            offset = theme.px(21)
+            cardinal = a % 90 == 0
+            self.create_text(x + dx*offset, y + dy*offset,
+                             text=sc.CARDINALS[a] if cardinal else f"{a}°",
+                             fill=theme.ACCENT if cardinal else theme.MUTED,
+                             font=self._fonts["cardinal" if cardinal else "info"])
+
     def _draw_reference_grid(self):
         az = np.arange(361.0)
         arc = np.arange(0.0, 91.0, 2.0)
         for el in range(15, 90, 15):
             self._draw_grid_line(sp.azel_to_vec(az, el))
-        for a in range(0, 360, 15):
+        for a in range(0, 360, 30 if self.all_sky else 15):
             self._draw_grid_line(sp.azel_to_vec(a, arc))
         if self.all_sky:
             for el in range(15, 90, 15):
@@ -127,7 +171,7 @@ class DssSkyChart(sc.SkyChart):
     def _draw_grid_line(self, enu):
         begin = np.zeros(len(enu), dtype=bool)
         begin[0] = True
-        self._draw_polylines(enu, begin, GRID, 1)
+        self._draw_polylines(enu, begin, GRID, 1, dash=(2, 4) if self.all_sky else None)
 
     def _overlay_texts(self):
         w, h = self._view[3:]

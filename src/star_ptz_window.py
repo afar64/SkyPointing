@@ -38,6 +38,7 @@ import astro_math as am
 import ptz_driver as ptd
 import pointing_model as pm
 import sky_chart
+import sky_projection as sp
 import sky_scene
 import theme
 from solar_scan_panel import SolarScanMixin
@@ -335,6 +336,17 @@ def target_text(sel: dict, az: float, el: float) -> str:
             f"Az {az:.1f}°  El {el:.1f}°（{seen}）")
 
 
+def altitude_series(target: dict, at: datetime, lat: float, lon: float) -> list[float]:
+    """Geometric altitude every ten minutes from now to six hours ahead."""
+    jd = am.julian_day(at)
+    points = []
+    for offset in range(37):
+        t = jd + offset / 144
+        ra, dec = am.sun_ra_dec(t) if target.get("kind") == "sun" else (target["ra"], target["dec"])
+        points.append(am.ra_dec_to_alt_az(ra, dec, lat, am.lst_deg(t, lon))[1])
+    return points
+
+
 class GotoController:
     """One closed-loop step per reading: which way to move each axis, how fast.
 
@@ -416,60 +428,6 @@ class GotoController:
         return mask, speeds[0], speeds[1]
 
 
-class _ScrollableControls(ttk.Frame):
-    def __init__(self, master, width, *, fit_width=False, scrollbar_style="Vertical.TScrollbar"):
-        super().__init__(master)
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-        self.canvas = canvas = tk.Canvas(self, width=theme.px(width), highlightthickness=0,
-                                        background=theme.PANEL, yscrollincrement=1)
-        canvas.grid(row=0, column=0, sticky="nsew")
-        scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview, style=scrollbar_style)
-        scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        self.content = panel = ttk.Frame(canvas, padding=theme.px(8))
-        item = canvas.create_window(0, 0, window=panel, anchor="nw")
-        self._wheel_remainder = 0.0
-
-        def resize(_event):
-            canvas.configure(scrollregion=canvas.bbox(item))
-            if fit_width:
-                canvas.configure(width=panel.winfo_reqwidth())
-
-        panel.bind("<Configure>", resize)
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
-
-    def bind_controls(self):
-        widgets = [self.canvas]
-        while widgets:
-            widget = widgets.pop()
-            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                widget.bind(sequence, self._wheel, add="+")
-            widget.bind("<FocusIn>", self._reveal, add="+")
-            widgets.extend(widget.winfo_children())
-
-    def _wheel(self, event):
-        button = getattr(event, "num", None)
-        delta = -1 if button == 4 else 1 if button == 5 else -event.delta / 120.0
-        self._wheel_remainder += delta
-        steps = int(self._wheel_remainder)
-        if steps:
-            self.canvas.yview_scroll(steps * theme.px(24), "units")
-            self._wheel_remainder -= steps
-        return "break"
-
-    def _reveal(self, event):
-        canvas, panel = self.canvas, self.content
-        top = event.widget.winfo_rooty() - panel.winfo_rooty()
-        bottom = top + event.widget.winfo_height()
-        visible_top, height = canvas.canvasy(0), canvas.winfo_height()
-        content_height = max(1, panel.winfo_height())
-        if top < visible_top:
-            canvas.yview_moveto(top / content_height)
-        elif bottom > visible_top + height:
-            canvas.yview_moveto((bottom - height) / content_height)
-
-
 class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixin,SolarScanMixin,tk.Toplevel):
     def __init__(self, master, spectrum=None, *, open_spectrum=None) -> None:
         super().__init__(master)
@@ -547,6 +505,9 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             self._build_workspace_header()
         self._build_panel()         # packed first so the chart takes the rest
         self._build_chart()
+        if self.observatory:
+            self._update_pointing()
+            self._update_readouts()
         self.after(REFRESH_MS, self._refresh_loop)
 
     # ---------- config ----------
@@ -578,20 +539,165 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         self.point_var = tk.StringVar(value="指向：--")
         self.raw_var = tk.StringVar(value="pan/tilt：--")
         self.target_var = tk.StringVar(value="目标：未选中")
-        self.log_var = tk.StringVar(value="")
-        self.quick_var = tk.StringVar()
+        self.log_var = tk.StringVar(value="在「设备连接」中连接云台，完成标定后可执行指向。" if self.observatory else "")
+        self.quick_var = tk.StringVar(value="选择亮星" if self.observatory else "")
         self.goto_btn: ttk.Button | None = None
 
     # ---------- sky chart ----------
     def _build_workspace_header(self) -> None:
-        bar = ttk.Frame(self, style="Bar.TFrame", padding=(theme.px(16), theme.px(9)))
+        scale = theme.px
+        bar = ttk.Frame(self, style="Deck.TFrame", padding=(scale(14), 0, scale(12), 0))
         bar.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(bar, text="射电天文自动观测与频谱分析软件", font=(theme.UI_FONT, 13, "bold")).pack(side=tk.LEFT)
-        ttk.Label(bar, text="V1.0  /  21 cm", style="MetricValue.TLabel").pack(side=tk.LEFT, padx=theme.px(14))
-        self.spectrum_btn = ttk.Button(bar, text="频谱与积分", command=self._open_spectrum)
-        self.spectrum_btn.pack(side=tk.RIGHT)
-        self.diagnostics_btn = ttk.Button(bar, text="复制诊断地址", command=self._copy_diagnostics_address)
-        self.diagnostics_btn.pack(side=tk.RIGHT, padx=(0, theme.px(8)))
+        logo = tk.Canvas(bar, width=scale(32), height=scale(32), background=theme.INK, highlightthickness=0)
+        logo.pack(side=tk.LEFT, padx=(0, scale(8)), pady=scale(9))
+        # Small dish and feed, drawn at the actual screen resolution.
+        def stroke(*coords, color=theme.ACCENT):
+            logo.create_line(*(scale(x) for x in coords), fill=color, width=scale(2), capstyle="round")
+        stroke(7, 28, 24, 28, color=theme.TEXT)
+        stroke(11, 27, 15, 19, 20, 27, color=theme.TEXT)
+        logo.create_arc(scale(4), scale(-2), scale(29), scale(22), start=135, extent=180,
+                        fill=theme.ACCENT_DIM, outline=theme.ACCENT, width=scale(1.5))
+        stroke(11, 14, 21, 5)
+        logo.create_oval(scale(19), scale(3), scale(23), scale(7), fill=theme.TEXT, outline="")
+        ttk.Label(bar, text="SkyPointing", style="Deck.TLabel", foreground=theme.TEXT,
+                  font=("Segoe UI", 15, "bold")).pack(side=tk.LEFT)
+        ttk.Label(bar, text="射电观测台", style="Deck.TLabel", font=(theme.UI_FONT, 10)).pack(
+            side=tk.LEFT, padx=(scale(8), scale(24)))
+        active = ttk.Frame(bar, style="Deck.TFrame")
+        active.pack(side=tk.LEFT, fill=tk.Y)
+        tk.Frame(active, height=scale(2), bg=theme.ACCENT).pack(side=tk.BOTTOM, fill=tk.X)
+        ttk.Label(active, text="星图指向", style="Deck.TLabel", foreground=theme.ACCENT,
+                  font=(theme.UI_FONT, 10, "bold"), padding=(scale(14), 0)).pack(expand=True)
+        self.queue_btn = ttk.Button(bar, text="观测队列", style="Deck.TButton", command=self._open_observation_queue)
+        self.queue_btn.pack(side=tk.LEFT)
+        self.spectrum_btn = ttk.Button(bar, text="频谱与积分", style="Deck.TButton", command=self._open_spectrum)
+        self.spectrum_btn.pack(side=tk.LEFT)
+        self.diagnostics_btn = ttk.Button(bar, text="复制诊断地址", style="Deck.TButton",
+                                          command=self._copy_diagnostics_address)
+        self.diagnostics_btn.pack(side=tk.RIGHT, padx=(scale(10), 0))
+        self.utc_readout = ttk.Label(bar, text="UTC  --:--:--", style="Deck.TLabel", font=(theme.MONO_FONT, 10))
+        self.utc_readout.pack(side=tk.RIGHT, padx=scale(10))
+        self.link_readout = ttk.Label(bar, text="●  云台未连接", style="Deck.TLabel")
+        self.link_readout.pack(side=tk.RIGHT, padx=scale(10))
+        tk.Frame(self, bg=theme.BORDER, height=1).pack(side=tk.TOP, fill=tk.X)
+
+    def _build_readouts(self, shell):
+        p = theme.px
+        panel = ttk.Frame(shell, style="Deck.TFrame", padding=(p(12), p(10)))
+        panel.pack(side=tk.TOP, fill=tk.X)
+        self.pose_values = []
+        for col, label in enumerate(("方位角  AZ", "仰角  EL", "模型角距")):
+            panel.columnconfigure(col, weight=1, uniform="pose")
+            ttk.Label(panel, text=label, style="Deck.TLabel").grid(row=0, column=col, sticky="w")
+            var = tk.StringVar(self, value="—")
+            self.pose_values.append(var)
+            ttk.Label(panel, textvariable=var, style="Readout.TLabel", width=8,
+                      foreground=theme.TEXT if col < 2 else theme.ACCENT).grid(
+                          row=1, column=col, sticky="w", pady=(p(3), 0))
+        self._target_pose = None
+        self._telemetry_key = None
+
+    def _update_readouts(self):
+        # Use the same accepted feedback as the sky marker. Never query PTZ from the view.
+        pose = getattr(self, "_mapped_pose", None)
+        issue = getattr(self, "_pose_issue", None)
+        target = self._target_pose
+        now = _utc_now()
+        key = (pose, target, issue, now.replace(microsecond=0), self.chart.lst)
+        if self._telemetry_key == key:
+            return
+        self._telemetry_key = key
+        delta = pm.separation(*pose, *target) if pose and target else None
+        labels = ([f"{v:.1f}°" for v in pose] if pose else ["—", "—"])
+        labels.append(f"{delta:.2f}°" if delta is not None else "—")
+        for var, text in zip(self.pose_values, labels):
+            if var.get() != text:
+                var.set(text)
+        if issue:
+            status, color = "云台" + issue, theme.MUTED if issue == "未连接" else theme.WARN
+        elif pose:
+            status, color = "云台反馈正常", theme.GOOD
+        else:
+            status, color = "云台待标定", theme.WARN
+        self.link_readout.configure(text="●  " + status, foreground=color)
+        self.utc_readout.configure(text=now.strftime("UTC  %H:%M:%S"))
+        minutes = int((self.chart.lst % 360) * 4)
+        self.sidereal.set(f"LST  {minutes//60:02d}:{minutes%60:02d}")
+
+    def _make_altitude_plot(self, parent):
+        self._altitude_key = None
+        self.altitude_plot = tk.Canvas(parent, width=1, height=theme.px(100), highlightthickness=0,
+                                       background=theme.INK)
+        self.altitude_plot.bind("<Configure>", lambda _e: self._refresh_altitude())
+
+    def _refresh_altitude(self):
+        """Preview geometric altitude only. Do not use this graph to drive the mount."""
+        obj = self._selected
+        if obj is None:
+            return
+        plot = self.altitude_plot
+        if not plot.winfo_manager():
+            plot.pack(before=self.goto_btn, fill=tk.X, pady=(theme.px(7), theme.px(1)))
+        w, h = plot.winfo_width(), plot.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        now = _utc_now().replace(second=0, microsecond=0)
+        lat, lon = self._site_lat(), self._site_lon()
+        key = (now, lat, lon, obj.get("kind"), obj["ra"], obj["dec"], w, h)
+        if key == self._altitude_key:
+            return
+        self._altitude_key = key
+        series = altitude_series(obj, now, lat, lon)
+        p = theme.px
+        x0, x1, top, bottom = p(31), w-p(13), p(24), h-p(20)
+        def point(index, el):
+            return (x0 + (x1-x0)*index/(len(series)-1), top + (90-el)*(bottom-top)/180)
+        plot.delete("all")
+        font = (theme.UI_FONT, 8)
+        plot.create_text(p(8), p(11), text="目标仰角", anchor="w", font=font, fill=theme.MUTED)
+        plot.create_text(w-p(9), p(11), text="未来 6 小时   /   几何预测",
+                         anchor="e", font=font, fill=theme.MUTED)
+        for el in (90, 0, -90):
+            _, y = point(0, el)
+            plot.create_line(x0, y, x1, y, fill=theme.MUTED if not el else theme.BORDER)
+            plot.create_text(x0-p(4), y, text=f"{el}°", anchor="e", font=(theme.MONO_FONT, 8), fill=theme.MUTED)
+        for i, label in ((0, "当前"), (12, "+2 h"), (24, "+4 h"), (36, "+6 h")):
+            x, _ = point(i, 0)
+            plot.create_line(x, top, x, bottom, fill=theme.BORDER)
+            plot.create_text(x, h-p(9), text=label, font=font, fill=theme.MUTED)
+        pts = [point(i, val) for i, val in enumerate(series)]
+        plot.create_line(pts, fill=theme.ACCENT, width=max(1, p(1.4)))
+        x, y = pts[0]
+        plot.create_oval(x-p(3), y-p(3), x+p(3), y+p(3), fill=theme.ACCENT, outline="")
+
+    def _add_sky_tools(self, bar):
+        menu_button = ttk.Menubutton(bar, text="图层", width=4, style="Deck.TMenubutton")
+        menu_button.pack(side=tk.RIGHT)
+        menu = self.layer_menu = tk.Menu(menu_button, tearoff=False, bg=theme.PANEL, fg=theme.TEXT,
+                                         activebackground=theme.ACTIVE, activeforeground=theme.ACCENT)
+        menu_button.configure(menu=menu)
+        self.layers = {}
+        for attr, label in (("show_grid", "地平坐标网格"), ("show_lines", "星座连线"),
+                            ("show_names", "星名与星座名"), ("show_plane", "银道面")):
+            var = self.layers[attr] = tk.BooleanVar(self, value=getattr(self.chart, attr))
+            menu.add_checkbutton(label=label, variable=var, command=self._apply_sky_layers)
+
+    def _apply_sky_layers(self):
+        for attr, var in self.layers.items():
+            setattr(self.chart, attr, var.get())
+        self.chart.request_redraw()
+
+    def _inspect_sky(self, event):
+        # A hover is not a selection. Use the chart's current projection and epoch.
+        if self.chart._view is None or self.chart._dragging or self.chart._redraw_pending:
+            return
+        ray = self.chart._pointer_world(event.x, event.y)
+        if ray[2] < 0:
+            self.pointer_var.set(self._pointer_hint)
+            return
+        az, el = sp.vec_to_azel(ray)
+        ra, dec = sp.vec_to_radec(self.chart.H.T @ ray)
+        self.pointer_var.set(f"Az {az:.2f}°   El {el:.2f}°    RA {ra/15:.3f}h   Dec {dec:+.2f}°")
 
     def _copy_diagnostics_address(self) -> None:
         diagnostics = getattr(self.master, "diagnostics", None)
@@ -607,9 +713,9 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         left = ttk.Frame(self, style="App.TFrame")
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._build_kstars_toolbar(left)
-        bar = ttk.Frame(left, style="Bar.TFrame", padding=(theme.px(8), theme.px(5)))
+        bar = ttk.Frame(left, style="Bar.TFrame", padding=(theme.px(12), theme.px(7)))
         bar.pack(side=tk.TOP, fill=tk.X)
-        ttk.Label(bar, text="快速定位").pack(side=tk.LEFT)
+        ttk.Label(bar, text="快速定位", style="Muted.TLabel").pack(side=tk.LEFT)
         cat = sky_scene.catalog()
         # Bright stars with a Chinese name, brightest first (catalog order).
         self._quick = [i for i in range(len(cat.star_mag))
@@ -621,12 +727,14 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         self.quick_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_quick_pick())
         actions = (("视野→天线", self._view_antenna), ("视野→目标", self._view_target))
         if self.observatory:
-            actions = (("全天", lambda: self.chart.reset_view()),) + actions
+            actions = (("全天", lambda: self.chart.reset_view()),
+                       ("居中天线", self._view_antenna), ("居中目标", self._view_target))
         else:
             actions += (("朝南", lambda: self.chart.set_view(180.0, 30.0)),
                         ("天顶", lambda: self.chart.set_view(self.chart.az0, sky_chart.EL_MAX)))
         for text, command in actions:
-            ttk.Button(bar, text=text, command=command, style="Small.TButton").pack(
+            ttk.Button(bar, text=text, command=command,
+                       style="Tool.TButton" if self.observatory else "Small.TButton").pack(
                 side=tk.LEFT, padx=(0, theme.px(4)))
         if not self.observatory:
             ttk.Button(bar, text="天线转向视野中心", command=self._goto_view_center,
@@ -638,16 +746,28 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             from dss_sky_chart import DssSkyChart
             from kstars_workspace import bundle_root
             self.chart = DssSkyChart(left, texture_path=bundle_root() / "DSS2_J2000.jpg", **options)
+            self._add_sky_tools(bar)
         else:
             self.chart = sky_chart.SkyChart(left, **options)
         strip = ttk.Frame(left, padding=(theme.px(10), theme.px(7)))
         strip.pack(side=tk.BOTTOM, fill=tk.X)
         self.pose_status = tk.StringVar(value="天线未连接")
         self.pose_delta = tk.StringVar(value="请选择目标")
-        ttk.Label(strip, textvariable=self.pose_delta, style="Section.TLabel").pack(side=tk.RIGHT)
-        ttk.Label(strip, textvariable=self.pose_status).pack(side=tk.LEFT)
-        ttk.Button(strip, text="观测队列", style="Small.TButton",
-                   command=self._open_observation_queue).pack(side=tk.LEFT, padx=theme.px(10))
+        if self.observatory:
+            self._pointer_hint = "单击选择    双击居中    滚轮缩放    拖动旋转"
+            self.pointer_var = tk.StringVar(self, value=self._pointer_hint)
+            self.sidereal = tk.StringVar(self, value="LST  --:--")
+            ttk.Label(strip, textvariable=self.sidereal, font=(theme.MONO_FONT, 10),
+                      foreground=theme.ACCENT).pack(side=tk.RIGHT)
+            ttk.Label(strip, textvariable=self.pointer_var, style="Muted.TLabel").pack(side=tk.LEFT)
+            self.chart.bind("<Motion>", self._inspect_sky, add="+")
+            for event in ("<Leave>", "<Configure>", "<MouseWheel>", "<ButtonPress-1>"):
+                self.chart.bind(event, lambda _e: self.pointer_var.set(self._pointer_hint), add="+")
+        else:
+            ttk.Label(strip, textvariable=self.pose_delta, style="Section.TLabel").pack(side=tk.RIGHT)
+            ttk.Label(strip, textvariable=self.pose_status).pack(side=tk.LEFT)
+            ttk.Button(strip, text="观测队列", style="Small.TButton",
+                       command=self._open_observation_queue).pack(side=tk.LEFT, padx=theme.px(10))
         self.chart.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         if self.observatory:
             return
@@ -664,12 +784,20 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         shell = ttk.Frame(self)
         shell.pack(side=tk.RIGHT, fill=tk.Y)
         if self.observatory:
+            self._build_readouts(shell)
+            tk.Frame(self, bg=theme.BORDER, width=1).pack(side=tk.RIGHT, fill=tk.Y)
             style = ttk.Style(self)
-            style.configure("Workspace.TNotebook", background=theme.BG, borderwidth=0)
-            style.configure("Workspace.TNotebook.Tab", padding=(theme.px(13), theme.px(6)),
-                            background=theme.PANEL, foreground=theme.MUTED, bordercolor=theme.BORDER,
-                            lightcolor=theme.PANEL, darkcolor=theme.PANEL)
-            style.map("Workspace.TNotebook.Tab", background=[("selected", theme.PANEL_ALT), ("active", theme.HOVER)],
+            style.configure("Workspace.TNotebook", background=theme.INK, borderwidth=0,
+                            tabmargins=0, bordercolor=theme.INK, lightcolor=theme.INK, darkcolor=theme.INK)
+            style.layout("Workspace.TNotebook.Tab", [
+                ("Notebook.padding", {"sticky": "nswe", "children": [
+                    ("Notebook.focus", {"sticky": "nswe", "children": [
+                        ("Notebook.label", {"sticky": ""})]})]})])
+            style.configure("Workspace.TNotebook.Tab", padding=(theme.px(15), theme.px(8)),
+                            font=(theme.UI_FONT, 9, "bold"), background=theme.INK, foreground=theme.MUTED)
+            style.map("Workspace.TNotebook.Tab",
+                      padding=[("selected", (theme.px(15), theme.px(8)))],
+                      background=[("selected", theme.ACTIVE), ("active", theme.HOVER)],
                       foreground=[("selected", theme.ACCENT), ("active", theme.TEXT)],
                       expand=[("selected", (0, 0, 0, 0))])
             scrollbar_style = "Workspace.Vertical.TScrollbar"
@@ -680,16 +808,16 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             tabs = self._workspace_tabs = ttk.Notebook(shell, style="Workspace.TNotebook")
             tabs.pack(fill=tk.BOTH, expand=True)
             tabs.enable_traversal()
-            pages = [_ScrollableControls(tabs, 348, scrollbar_style=scrollbar_style) for _ in range(3)]
-            for page, label in zip(pages, ("指向", "标定", "扫描")):
+            pages = [theme.ScrollableControls(tabs, 354, scrollbar_style=scrollbar_style) for _ in range(4)]
+            for page, label in zip(pages, ("目标指向", "设备连接", "标定", "扫描")):
                 tabs.add(page, text=label)
-            panel, calibration, scan = (page.content for page in pages)
+            panel, devices, calibration, scan = (page.content for page in pages)
             body = tabs
             wrap = theme.px(314)
         else:
-            pages = [_ScrollableControls(shell, 290, fit_width=True)]
+            pages = [theme.ScrollableControls(shell, 290, fit_width=True)]
             pages[0].pack(fill=tk.BOTH, expand=True)
-            panel = calibration = scan = pages[0].content
+            panel = devices = calibration = scan = pages[0].content
             body = pages[0]
             wrap = theme.px(260)
         self._panel_canvas = pages[0].canvas
@@ -770,15 +898,19 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         ttk.Label(cal, textvariable=self.status_var, style="Muted.TLabel",
                   wraplength=wrap).pack(anchor="w", pady=(theme.px(3), 0))
 
-        live = ttk.LabelFrame(panel, text="实时指向", padding=theme.px(6))
+        live = ttk.LabelFrame(panel, text="天线反馈" if self.observatory else "实时指向", padding=theme.px(7))
         live.pack(fill=tk.X, pady=gap)
-        ttk.Label(live, textvariable=self.point_var, style="MetricValue.TLabel").pack(anchor="w")
+        if self.observatory:
+            self.live_equatorial = tk.StringVar(self, value="尚无有效指向")
+            ttk.Label(live, textvariable=self.live_equatorial, font=(theme.MONO_FONT, 11)).pack(anchor="w")
+        else:
+            ttk.Label(live, textvariable=self.point_var, style="MetricValue.TLabel").pack(anchor="w")
         ttk.Label(live, textvariable=self.raw_var, style="Muted.TLabel").pack(anchor="w")
         self.doppler_var = tk.StringVar(value="")
         ttk.Label(live, textvariable=self.doppler_var, style="Muted.TLabel",
                   wraplength=wrap).pack(anchor="w", pady=(theme.px(2), 0))
 
-        conn = ttk.LabelFrame(panel, text="云台连接", padding=theme.px(6))
+        conn = ttk.LabelFrame(devices, text="云台连接", padding=theme.px(6))
         conn.pack(fill=tk.X, pady=gap)
         conn.columnconfigure(1, weight=1)
         ttk.Label(conn, text="方式").grid(row=0, column=0, sticky="w")
@@ -822,12 +954,13 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         ttk.Label(jog,text=travel_text,
                   style='Muted.TLabel',wraplength=wrap).pack(anchor='w')
         jog_pad = ttk.Frame(jog)
-        jog_pad.pack(anchor="w", pady=(theme.px(3), 0))
+        jog_pad.pack(anchor="center" if self.observatory else "w", pady=(theme.px(5), 0))
         self._jog_pad = jog_pad
         for text, mask, r, c in (("↑", ptd.CMD_UP, 0, 1), ("←", ptd.CMD_LEFT, 1, 0),
                                  ("■", 0, 1, 1), ("→", ptd.CMD_RIGHT, 1, 2),
                                  ("↓", ptd.CMD_DOWN, 2, 1)):
-            b = ttk.Button(jog_pad, text=text, width=3, style="Small.TButton")
+            b = ttk.Button(jog_pad, text=text, width=6 if self.observatory else 3,
+                           style="TButton" if self.observatory else "Small.TButton")
             b.grid(row=r, column=c, padx=theme.px(2), pady=theme.px(1), sticky="nsew")
             if mask:
                 b.bind("<ButtonPress-1>", lambda _e, m=mask: self._jog_press(m))
@@ -840,7 +973,20 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             goto.pack(before=live, fill=tk.X)
         else:
             goto.pack(fill=tk.X, pady=gap)
-        ttk.Label(goto, textvariable=self.target_var, wraplength=wrap).pack(anchor="w")
+        if self.observatory:
+            self.object_name = tk.StringVar(self, value="未选择观测目标")
+            self.object_coords = tk.StringVar(self, value="在星图中选取天体，或使用快速定位")
+            self.object_visibility = tk.StringVar(self)
+            heading = ttk.Frame(goto)
+            heading.pack(fill=tk.X, pady=(0, theme.px(5)))
+            self.visibility_label = ttk.Label(heading, textvariable=self.object_visibility)
+            self.visibility_label.pack(side=tk.RIGHT)
+            ttk.Label(heading, textvariable=self.object_name, font=(theme.UI_FONT, 13, "bold"),
+                      wraplength=theme.px(214)).pack(side=tk.LEFT, anchor="w")
+            ttk.Label(goto, textvariable=self.object_coords, style="MetricValue.TLabel").pack(anchor="w")
+            self._make_altitude_plot(goto)
+        else:
+            ttk.Label(goto, textvariable=self.target_var, wraplength=wrap).pack(anchor="w")
         self.goto_btn = ttk.Button(goto, text="转向此目标", command=self._goto_selected,
                                    state=tk.DISABLED, style="Accent.TButton")
         self.goto_btn.pack(fill=tk.X, pady=(theme.px(4), 0))
@@ -892,7 +1038,14 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             ttk.Label(scan, textvariable=self.scan_source_var, style="Muted.TLabel").pack(before=survey, anchor="w")
         self._build_beam_controls(scan,gap,wrap)
         self._build_observation_controls(scan,gap,wrap)
-        self._build_telescope_controls(panel,gap,wrap)
+        if self.observatory:
+            preview = ttk.Frame(panel, padding=(theme.px(7), theme.px(9)))
+            preview.pack(fill=tk.X)
+            ttk.Button(preview, text="打开观测队列", style="Tool.TButton",
+                       command=self._open_observation_queue).pack(side=tk.RIGHT)
+            ttk.Label(preview, textvariable=self.observation_summary, wraplength=theme.px(192),
+                      style="Muted.TLabel").pack(side=tk.LEFT)
+        self._build_telescope_controls(devices,gap,wrap)
         sched = ttk.LabelFrame(scan, text="定时任务", padding=theme.px(6))
         sched.pack(fill=tk.X, pady=gap)
         srow = ttk.Frame(sched)
@@ -925,7 +1078,7 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
 
         if self.observatory:
             # A fixed status area prevents a new message from resizing the chart.
-            log = ttk.Frame(shell, height=theme.px(56), padding=(pad, theme.px(4)))
+            log = ttk.Frame(shell, height=theme.px(48), padding=(pad, theme.px(4)))
             log.pack(side=tk.BOTTOM, fill=tk.X, before=body)
             log.pack_propagate(False)
             ttk.Label(log, textvariable=self.log_var, wraplength=wrap, style="Muted.TLabel").pack(anchor="nw")
@@ -1456,6 +1609,17 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             self.pose_delta.set(f"目标 {az:.1f}° / {el:.1f}°    模型角距 {delta}")
         if text != self.target_var.get():
             self.target_var.set(text)
+            if hasattr(self, "object_name"):
+                sel = self._selected
+                mag = f"  {sel['mag']:.1f} 等" if sel.get('mag') is not None else ""
+                self.object_name.set(sel["name"] + mag)
+                self.object_coords.set(f"RA {(sel['ra'] % 360) / 15:.3f}h    Dec {sel['dec']:+.2f}°\n"
+                                       f"Az {az:.1f}°     El {el:.1f}°")
+                self.object_visibility.set("地平线上" if el > 0 else "地平线下")
+                self.visibility_label.configure(foreground=theme.GOOD if el > 0 else theme.WARN)
+        if hasattr(self, "pose_values"):
+            self._target_pose = az, el
+            self._refresh_altitude()
         state = tk.NORMAL if el > 0 and not self._goto_busy() else tk.DISABLED
         if str(self.goto_btn.cget("state")) != state:
             self.goto_btn.configure(state=state)
@@ -2112,6 +2276,8 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
             self._update_pointing()
             self._update_target_text()
             self._update_doppler()
+            if self.observatory:
+                self._update_readouts()
             self._sync_busy_state()
             self._persist_pan_limits_if_changed()
             self._pointing_drift_check()
@@ -2715,6 +2881,8 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         if issue:
             self.raw_var.set(f"编码器  {issue}")
             self.point_var.set("指向：--")
+            if hasattr(self, "live_equatorial"):
+                self.live_equatorial.set("暂无有效指向")
             if hasattr(self, "pose_status"):
                 self.pose_status.set(f"天线  ·  {issue}")
             self.chart.set_antenna(None)
@@ -2723,6 +2891,8 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         mapping = self._az_el_from_pan_tilt(latest["pan"], latest["tilt"])
         if mapping is None or not all(_finite(v) for v in mapping):
             self.point_var.set("指向：未标定")
+            if hasattr(self, "live_equatorial"):
+                self.live_equatorial.set("请检查云台标定")
             if hasattr(self, "pose_status"):
                 self.pose_status.set("天线  ·  请检查标定")
             self.chart.set_antenna(None)
@@ -2735,6 +2905,8 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         ra, dec = am.alt_az_to_ra_dec(az, el, self._site_lat(), am.lst_deg(jd, self._site_lon()))
         self.point_var.set(f"Az {az:6.1f}°  El {el:5.1f}°\n"
                            f"RA {(ra % 360.0) / 15:6.3f}h  Dec {dec:+6.2f}°")
+        if hasattr(self, "live_equatorial"):
+            self.live_equatorial.set(f"RA {(ra % 360) / 15:.3f}h    Dec {dec:+.2f}°")
         self.chart.set_antenna((az, el))
 
     def _cleanup(self) -> None:

@@ -391,11 +391,11 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         top.pack(side=tk.TOP, fill=tk.X)
 
         self.run_button = ttk.Button(
-            top, text="▶  开始", style="Accent.TButton", width=9, command=self.toggle_receiver
+            top, text="▶  开始", style="Accent.TButton", width=8, command=self.toggle_receiver
         )
         self.run_button.pack(side=tk.LEFT)
         self.pill_label = ttk.Label(top, textvariable=self.pill_var, style="Idle.Pill.TLabel")
-        self.pill_label.pack(side=tk.LEFT, padx=(pad, theme.px(18)))
+        self.pill_label.pack(side=tk.LEFT, padx=(pad, theme.px(12)))
 
         ttk.Label(top, text="中心频率", style="Muted.TLabel").pack(side=tk.LEFT)
         self.freq_entry = ttk.Entry(
@@ -408,39 +408,40 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         ttk.Label(top, text="MHz", style="Muted.TLabel").pack(side=tk.LEFT, padx=(0, theme.px(10)))
         for text, delta in (("−1M", -1e6), ("−100k", -100e3), ("+100k", 100e3), ("+1M", 1e6)):
             ttk.Button(
-                top, text=text, style="Small.TButton", width=6,
+                top, text=text, style="Small.TButton", width=5,
                 command=lambda d=delta: self.step_frequency(d),
             ).pack(side=tk.LEFT, padx=1)
 
         self.save_button = ttk.Button(top, text="● 录制 IQ", command=self.toggle_save, width=10)
         self.save_button.pack(side=tk.RIGHT)
         ttk.Button(
-            top, text="IF Average 插件", width=14,
+            top, text="IF Average 插件", width=13,
             command=self.open_ifaverage_plugin,
         ).pack(side=tk.RIGHT, padx=(0, theme.px(6)))
-        ttk.Button(top, text="星图 / 云台", width=10, command=self.open_star_window).pack(
+        ttk.Button(top, text="星图 / 云台", width=9, command=self.open_star_window).pack(
             side=tk.RIGHT, padx=(0, theme.px(6))
         )
 
-        ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
-        strip = ttk.Frame(self, style="Bar.TFrame", padding=(pad, theme.px(5)))
+        tk.Frame(self, bg=theme.BORDER, height=1).pack(side=tk.TOP, fill=tk.X)
+        strip = ttk.Frame(self, style="Deck.TFrame", padding=(pad, theme.px(7)))
         strip.pack(side=tk.TOP, fill=tk.X)
         # Reserve stable column widths so changing FFT values do not move
         # neighbouring metrics or force the plot to resize on every frame.
         cells = []
         for key, label, width in (
-            ("peak", "峰值", 29), ("floor", "噪声底", 12), ("rbw", "RBW", 21),
+            ("peak", "峰值频率与功率", 29), ("floor", "噪声底", 12), ("rbw", "RBW  /  FFT 点数", 21),
             ("rate", "接收速率", 15), ("iq", "IQ RMS", 26), ("clip", "削波", 11),
             ("drops", "丢块 / 显示跳帧", 16), ("fps", "显示 FPS", 17),
         ):
-            cell = ttk.Frame(strip, style="Bar.TFrame")
-            ttk.Label(cell, text=label, style="Metric.TLabel").pack(anchor=tk.W)
+            cell = ttk.Frame(strip, style="Deck.TFrame", padding=(theme.px(3), 0))
+            ttk.Label(cell, text=label, style="Scope.TLabel").pack(anchor=tk.W)
             ttk.Label(cell, textvariable=self.metric_vars[key], width=width,
-                      style="MetricValue.TLabel").pack(anchor=tk.W)
+                      foreground=theme.ACCENT if key == "peak" else theme.TEXT,
+                      style="ScopeValue.TLabel").pack(anchor=tk.W, pady=(theme.px(2), 0))
             cells.append(cell)
 
         def layout_metrics(event):
-            columns = 8 if event.width >= theme.px(1190) else 4
+            columns = 8 if event.width >= sum(cell.winfo_reqwidth() for cell in cells) + 2*pad else 4
             if getattr(strip, "_cols", None) == columns:
                 return
             strip._cols = columns
@@ -452,7 +453,7 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         strip.bind("<Configure>", layout_metrics)
         for i, cell in enumerate(cells):
             cell.grid(row=i//4, column=i%4, sticky="w")
-        ttk.Separator(self, orient=tk.HORIZONTAL).pack(side=tk.TOP, fill=tk.X)
+        tk.Frame(self, bg=theme.BORDER, height=1).pack(side=tk.TOP, fill=tk.X)
 
         status = ttk.Frame(self, style="App.TFrame", padding=(pad, theme.px(4)))
         status.pack(side=tk.BOTTOM, fill=tk.X)
@@ -464,21 +465,67 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
 
         body = ttk.Frame(self, style="App.TFrame")
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        sidebar = ttk.Frame(body, padding=(pad, pad, pad, pad))
-        sidebar.pack(side=tk.LEFT, fill=tk.Y)
-        ttk.Separator(body, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y)
-        plot_area = ttk.Frame(body, style="App.TFrame")
-        plot_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._build_sidebar(sidebar)
-        self._build_figure(plot_area)
+        self.sidebar = theme.ScrollableControls(body, 274, fit_width=True)
+        self.sidebar.pack(side=tk.LEFT, fill=tk.Y)
+        self._sidebar_rule = tk.Frame(body, bg=theme.BORDER, width=1)
+        self._sidebar_rule.pack(side=tk.LEFT, fill=tk.Y)
+        self._plot_area = ttk.Frame(body, style="Deck.TFrame")
+        self._plot_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self._build_sidebar(self.sidebar.content)
+        self.sidebar.bind_controls()
+        self._build_scope_bar(self._plot_area)
+        self._build_figure(self._plot_area)
         self._apply_source_mode_state()
         self._set_running_ui(False)
 
+    def _build_scope_bar(self, parent):
+        p = theme.px
+        bar = ttk.Frame(parent, style="Deck.TFrame", padding=(p(12), p(4), p(14), 0))
+        bar.pack(fill="x")
+        self._sidebar_toggle = ttk.Button(bar, text="收起参数", style="Tool.TButton", command=self._toggle_sidebar)
+        self._sidebar_toggle.pack(side="left")
+        ttk.Label(bar, text="功率谱", style="Deck.TLabel", foreground=theme.TEXT,
+                  font=(theme.UI_FONT, 10, "bold")).pack(side="left", padx=(p(14), p(7)))
+        canvas = tk.Canvas(bar, width=p(22), height=p(12), bg=theme.INK, highlightthickness=0)
+        canvas.pack(side="left")
+        canvas.create_line(0, p(6), p(22), p(6), fill=theme.SPECTRUM, width=p(1.5))
+        self._scale_low = tk.StringVar(self, value="—")
+        self._scale_high = tk.StringVar(self, value="—")
+        self._scale_unit = tk.StringVar(self, value="dBFS")
+        ttk.Label(bar, textvariable=self._scale_unit, style="Deck.TLabel", font=(theme.MONO_FONT, 9)).pack(side="right")
+        ttk.Label(bar, textvariable=self._scale_high, style="Deck.TLabel", font=(theme.MONO_FONT, 9)).pack(
+            side="right", padx=(p(5),p(4)))
+        width = p(104)
+        ramp = tk.Canvas(bar, width=width, height=p(7), bg=theme.INK, highlightthickness=0)
+        ramp.pack(side="right")
+        for i, rgb in enumerate(theme.WATERFALL_CMAP(np.linspace(0, 1, width), bytes=True)):
+            ramp.create_line(i, 0, i, p(7), fill="#%02x%02x%02x" % tuple(rgb[:3]))
+        ttk.Label(bar, textvariable=self._scale_low, style="Deck.TLabel", font=(theme.MONO_FONT, 9)).pack(
+            side="right", padx=p(5))
+        ttk.Label(bar, text="瀑布色标", style="Deck.TLabel").pack(side="right", padx=p(3))
+
+    def _toggle_sidebar(self):
+        if self.sidebar.winfo_manager():
+            self.sidebar.pack_forget()
+            self._sidebar_rule.pack_forget()
+            self._sidebar_toggle.configure(text="显示参数")
+        else:
+            self.sidebar.pack(side=tk.LEFT, fill=tk.Y, before=self._plot_area)
+            self._sidebar_rule.pack(side=tk.LEFT, fill=tk.Y, before=self._plot_area)
+            self._sidebar_toggle.configure(text="收起参数")
+
+    def _update_scale(self):
+        lo, hi = self.waterfall_img.get_clim()
+        self._scale_low.set(f"{lo:.1f}")
+        self._scale_high.set(f"{hi:.1f}")
+
     @staticmethod
     def _section(parent: tk.Misc, title: str, first: bool = False) -> ttk.Frame:
-        ttk.Label(parent, text=title, style="Section.TLabel").pack(
-            anchor=tk.W, pady=(0 if first else theme.px(12), theme.px(4))
-        )
+        heading = ttk.Frame(parent)
+        heading.pack(fill=tk.X, pady=(0 if first else theme.px(12), theme.px(5)))
+        ttk.Label(heading, text=title, style="Section.TLabel").pack(side=tk.LEFT)
+        tk.Frame(heading, bg=theme.BORDER, height=1).pack(side=tk.LEFT, fill=tk.X, expand=True,
+                                                        padx=(theme.px(9), 0))
         frame = ttk.Frame(parent)
         frame.pack(fill=tk.X)
         frame.columnconfigure(1, weight=1)
@@ -503,7 +550,7 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         return box
 
     def _build_sidebar(self, sidebar: ttk.Frame) -> None:
-        ttk.Button(sidebar,text='App 内置积分 / 定时累计',
+        ttk.Button(sidebar,text='内置积分与定时累计', style='Tool.TButton',
             command=lambda:self.open_integration_window(auto_start=True)).pack(fill=tk.X,pady=(0,theme.px(6)))
         source = self._section(sidebar, "信号源", first=True)
         self.source_mode_combo = ttk.Combobox(
@@ -606,7 +653,7 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
             sidebar,
             text="滚轮：缩放频率\nCtrl+滚轮：缩放功率\n左键拖动：平移\n右键：复位该图",
             style="Muted.TLabel", justify=tk.LEFT,
-        ).pack(side=tk.BOTTOM, anchor=tk.W)
+        ).pack(side=tk.BOTTOM, anchor=tk.W, pady=(theme.px(16), 0))
         # All widgets exist now: apply the source-mode control states.
         self._apply_source_mode_state()
 
@@ -627,11 +674,13 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
             clim=self.waterfall_clim,
             extent=(self.center_hz / 1e6 - 1.0, self.center_hz / 1e6 + 1.0, 0, WATERFALL_ROWS),
         )
-        self.ax_waterfall.set_xlim(self.center_hz / 1e6 - 1.0, self.center_hz / 1e6 + 1.0)
+        self.ax_spec.set_xlim(*self.default_spec_xlim)
+        self.ax_spec.set_ylim(*self.default_spec_ylim)
+        self.ax_waterfall.set_xlim(*self.default_spec_xlim)
         self.ax_waterfall.set_ylim(0, WATERFALL_ROWS)
         self.ax_spec.set_ylabel("功率 (dBFS)")
         self.ax_spec.tick_params(labelbottom=False)
-        self.ax_waterfall.set_ylabel("瀑布")
+        self.ax_waterfall.set_ylabel("瀑布图")
         self.ax_waterfall.set_yticks([])
         self.ax_waterfall.set_xlabel("频率 (MHz)")
         self.ax_time.set_xlabel("采样点")
@@ -673,7 +722,7 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
         """Place the axes with fixed pixel margins for tick labels; without
         the IQ plot the spectrum and waterfall share its height."""
         width, height = (max(int(v), 1) for v in self.canvas.get_width_height())
-        left, right, top, bottom = (theme.px(v) for v in (64, 14, 12, 38))
+        left, right, top, bottom = (theme.px(v) for v in (65, 39, 13, 43))
         show_time = bool(self.show_time_var.get())
         self.ax_time.set_visible(show_time)
         gap_spec_wf, gap_wf_time = theme.px(6), theme.px(46) if show_time else 0
@@ -1288,7 +1337,9 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
                 self.integration.reset(self.integration.duration_seconds)
                 self._integration_started_at = self._integration_finished_at = None
                 self.integration_frequency_mhz = None
-            self.ax_spec.set_ylabel('API IQ相对功率 (dB)' if self.source_mode_var.get()==SOURCE_MODE_RSA else '相对 PSD (dBFS/Hz)' if native else '功率 (dBFS)')
+            rsa = self.source_mode_var.get() == SOURCE_MODE_RSA
+            self.ax_spec.set_ylabel("API IQ相对功率 (dB)" if rsa else "相对 PSD (dBFS/Hz)" if native else "功率 (dBFS)")
+            self._scale_unit.set("dB" if rsa else "dBFS/Hz" if native else "dBFS")
             with self.analysis_lock:
                 self.integration_pending = deque()
             self._start_analysis_worker()
@@ -1552,6 +1603,8 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
             self.last_rate_time = time.time()
             self.measured_rate_msps = 0.0
         self._reset_metrics()
+        self._scale_low.set("—")
+        self._scale_high.set("—")
         with self.analysis_lock:
             self.latest_fft = None
         self.analysis_samples = 0
@@ -2127,6 +2180,8 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
             # push_row scrolls self.waterfall in place (the artist holds the
             # same array) and recolours only the new row.
             self.waterfall_img.push_row(binned)
+            if self._waterfall_clim_frame == -1:
+                self._update_scale()
             extent = (float(freq_display[0]), float(freq_display[-1]), 0, WATERFALL_ROWS)
             if tuple(self.waterfall_img.get_extent()) != extent:
                 self.waterfall_img.set_extent(extent)
@@ -2139,6 +2194,7 @@ class SpectrumWindow(IntegrationPanelMixin, tk.Toplevel):
                     wf_pad = max(1.0, wf_span * 0.05)
                     self.waterfall_clim = (wf_min - wf_pad, wf_max + wf_pad)
                     self.waterfall_img.set_clim(*self.waterfall_clim)
+                    self._update_scale()
                 self._waterfall_clim_frame = analysis_frame
             self._last_waterfall_plot_time = now
 

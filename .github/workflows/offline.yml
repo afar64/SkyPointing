@@ -1,0 +1,33 @@
+name: SkyPointing offline checks
+'on':
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths: ['src/**', 'tests/**', '.agents/skills/verify-skypointing/**', '.github/workflows/offline.yml', 'pyproject.toml', 'pytest.ini', 'uv.lock']
+permissions:
+  contents: read
+concurrency:
+  group: offline-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      UV_PROJECT_ENVIRONMENT: .venv/app314
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.12.22'
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked --python 3.14.6 --group dev --extra science --extra observatory
+      - name: Run offline tests
+        shell: pwsh
+        run: |
+          & .\.venv\app314\Scripts\python.exe -B .\.agents\skills\verify-skypointing\scripts\verify.py all --require-clean
+          exit $LASTEXITCODE
