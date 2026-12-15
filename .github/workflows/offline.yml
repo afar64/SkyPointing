@@ -1,13 +1,17 @@
 name: SkyPointing offline checks
-'on':
+on:
+  # Bootstrap on this review branch before the workflow exists on main.
+  push:
+    branches: ['review/skypointing-offline-6da40fc']
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
     paths: ['src/**', 'tests/**', '.agents/skills/verify-skypointing/**', '.github/workflows/offline.yml', 'pyproject.toml', 'pytest.ini', 'uv.lock']
 permissions:
   contents: read
 concurrency:
-  group: offline-${{ github.event.pull_request.number || github.ref }}
+  group: offline-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   offline:
