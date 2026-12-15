@@ -1,8 +1,5 @@
 name: SkyPointing offline checks
 on:
-  push:
-    branches:
-      - review/skypointing-offline-6da40fc
   pull_request:
     branches:
       - main
