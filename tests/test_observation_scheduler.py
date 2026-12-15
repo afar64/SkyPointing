@@ -125,3 +125,50 @@ def test_retry_exhaustion_stays_paused_instead_of_skipping(queue):
 def test_invalid_jobs_never_enter_queue(changes):
     spec=dict(name='x',ra_deg=10,dec_deg=20);spec.update(changes)
     with pytest.raises(ValueError):ObservationJob(**spec)
+
+
+def test_queue_replace_recovers_from_transient_windows_denial(queue, monkeypatch):
+    q, _, _ = queue
+    original = type(q.path).replace
+    calls = []
+    def transient(path, target):
+        calls.append(path)
+        if len(calls) <= 2:
+            error = PermissionError('temporarily busy')
+            error.winerror = 5
+            raise error
+        return original(path, target)
+    monkeypatch.setattr(type(q.path), 'replace', transient)
+    q.reason = 'updated'
+    q.persist()
+    assert 3 <= len(calls) <= 5 and len(set(calls)) == 1
+    assert json.loads(q.path.read_text(encoding='utf-8'))['reason'] == 'updated'
+
+
+def test_queue_replace_propagates_persistent_access_error(queue, monkeypatch):
+    q, _, _ = queue
+    saved = q.path.read_bytes()
+    calls = []
+    def denied(path, target):
+        calls.append(path)
+        error = PermissionError('busy')
+        error.winerror = 32
+        raise error
+    monkeypatch.setattr(type(q.path), 'replace', denied)
+    with pytest.raises(PermissionError, match='busy'):
+        q.add(ObservationJob('another', 20, 30))
+    assert len(calls) == 5
+    assert len(q.jobs) == 1 and q.path.read_bytes() == saved
+
+
+def test_queue_replace_does_not_retry_unrelated_errors(queue, monkeypatch):
+    q, _, _ = queue
+    saved = q.path.read_bytes()
+    attempts = []
+    def denied(path, target):
+        attempts.append(path)
+        raise PermissionError('other error')
+    monkeypatch.setattr(type(q.path), 'replace', denied)
+    with pytest.raises(PermissionError, match='other error'):
+        q.persist()
+    assert len(attempts) == 1 and q.path.read_bytes() == saved

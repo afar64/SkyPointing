@@ -123,6 +123,16 @@ class ObservationQueue:
         self.path.parent.mkdir(parents=True,exist_ok=True)
         temporary=self.path.with_name(self.path.name+'.'+uuid.uuid4().hex+'.tmp')
         temporary.write_text(json.dumps(self.payload(),ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
+        # On Windows a brief sharing conflict can block an atomic rename.
+        # Only retry the same snapshot; never remove the previous queue.
+        for delay in (0.005, 0.010, 0.020, 0.040):
+            try:
+                temporary.replace(self.path)
+                return
+            except PermissionError as exc:
+                if getattr(exc, 'winerror', None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
         temporary.replace(self.path)
 
     def load(self):

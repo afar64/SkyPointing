@@ -41,7 +41,7 @@ def discover(root):
 def check():
     groups = json.loads((HERE/'cases.json').read_text(encoding='utf8'), object_pairs_hook=unique)
     policy = json.loads((HERE/'scope.json').read_text(encoding='utf8'), object_pairs_hook=unique)
-    sizes = {'baseline':4, 'coverage':2, 'line':6, 'sky':55}
+    sizes = {'baseline':4, 'coverage':2, 'line':6, 'sky':58}
     if policy['radio']:
         sizes['radio'] = 6
     if set(groups) != set(sizes):
