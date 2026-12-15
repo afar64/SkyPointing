@@ -1,0 +1,17 @@
+name: CI event check
+on:
+  push:
+    branches:
+      - review/skypointing-offline-6da40fc
+permissions: {}
+jobs:
+  event:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check push event and revision without checkout
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/review/skypointing-offline-6da40fc
+          test -n "$GITHUB_SHA"
+          echo "Received push for $GITHUB_SHA"
