@@ -24,14 +24,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.22'
           enable-cache: false
       - name: Install locked dependencies
         run: uv sync --locked --python 3.14.6 --group dev --extra science --extra observatory
+      - name: Review changed files
+        shell: pwsh
+        env:
+          SKY_REVIEW_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          & .\.venv\app314\Scripts\python.exe -B .github/ci/review.py review
+          exit $LASTEXITCODE
       - name: Run offline tests
         shell: pwsh
         run: |
-          & .\.venv\app314\Scripts\python.exe -B .\.agents\skills\verify-skypointing\scripts\verify.py all --require-clean
+          & .\.venv\app314\Scripts\python.exe -B .github/ci/review.py verify
           exit $LASTEXITCODE
