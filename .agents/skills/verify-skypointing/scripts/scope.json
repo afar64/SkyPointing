@@ -1,5 +1,5 @@
 {
-  "radio": false,
+  "radio": true,
   "files": [
     "tests/test_ad9361_app.py",
     "tests/test_ad9361_filtered.py",
@@ -46,6 +46,7 @@
     "tests/test_ptz_feedback.py",
     "tests/test_ptz_panel_layout.py",
     "tests/test_ptz_tracking.py",
+    "tests/test_radio_sources.py",
     "tests/test_review_fixes.py",
     "tests/test_review_sky_ptz.py",
     "tests/test_rsa_app.py",

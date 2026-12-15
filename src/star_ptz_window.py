@@ -732,6 +732,7 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         else:
             actions += (("朝南", lambda: self.chart.set_view(180.0, 30.0)),
                         ("天顶", lambda: self.chart.set_view(self.chart.az0, sky_chart.EL_MAX)))
+        actions += (("射电源", self._open_radio_sources),)
         for text, command in actions:
             ttk.Button(bar, text=text, command=command,
                        style="Tool.TButton" if self.observatory else "Small.TButton").pack(
@@ -1568,6 +1569,65 @@ class StarPtzWindow(KStarsWorkspaceMixin,TelescopeLinkMixin,ObservationQueueMixi
         self._log("已清除学习到的 pan 限位；后续转向将按新读数重新检测")
 
     # ---------- selection ----------
+    def _open_radio_sources(self) -> None:
+        from radio_source_panel import show_radio_sources
+        window = getattr(self, '_radio_source_window', None)
+        if window is not None and window.winfo_exists():
+            window.deiconify()
+            window.lift()
+            return
+        self._radio_source_window = show_radio_sources(
+            self, lambda: (self._site_lat(), self._site_lon()), self._radio_source_route,
+            self._select_radio_source, self._open_workspace_integration)
+
+    def _radio_source_route(self):
+        if self.ptz is None or not self.ptz.connected or not self._calibrated():
+            return None
+        reading = self.ptz.latest
+        if pm.feedback_issue(reading, time.time(), READING_STALE_S):
+            return None
+        cal = pointing_snapshot(self._cfg)
+        limits = dict(self._pan_limits)
+
+        def route(az, el):
+            try:
+                pan, tilt = reachable_pan_tilt(cal, az, el, reading, limits)
+            except ValueError:
+                return None
+            if cal.get('hardware_limits_only') is True:
+                pan_delta = pan - reading['pan']
+            else:
+                pan_delta = plan_pan_route(reading['pan'], pan, limits.get('low'), limits.get('high'))
+            if pan_delta is None:
+                return None
+            return abs(pan_delta), abs(am.wrap180(tilt - reading['tilt']))
+
+        return route
+
+    def _select_radio_source(self, source) -> bool:
+        if getattr(self, '_mount_external_active', False):
+            self._log('天文软件正在控制云台；关闭外部控制后再切换 App 目标')
+            return False
+        if self.track_var.get() or self._goto_busy() or self._survey is not None:
+            self._log('请先停止跟踪、转向或巡测，再切换射电源。')
+            return False
+        from telescope_coordinates import j2000_to_date
+
+        catalog_position = (source.ra_deg, source.dec_deg)
+        ra, dec = j2000_to_date(*catalog_position, _utc_now())
+        selection = dict(kind='point', name=source.name, ra=ra, dec=dec,
+                         coordinate_epoch='J2000', external_j2000=catalog_position)
+        self.chart.set_selection(selection)
+        self.chart.center_on_radec(ra, dec)
+        self._on_chart_pick(selection)
+        return True
+
+    def _open_workspace_integration(self) -> None:
+        if self.spectrum is None and self._open_spectrum is not None:
+            self._open_spectrum()
+        if self.spectrum is not None:
+            self.spectrum.open_integration_window(auto_start=False)
+
     def _target_azel(self, sel: dict) -> tuple[float, float]:
         at = _utc_now()
         jd = am.julian_day(at)

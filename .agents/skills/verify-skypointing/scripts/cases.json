@@ -73,5 +73,13 @@
     "tests/test_pointing_model.py::PointingModelTests::test_two_opposite_meridians_do_not_determine_a_unique_global_model",
     "tests/test_pointing_model.py::PointingModelTests::test_unreachable_tilt_is_reported_without_a_motion_command",
     "tests/test_pointing_model.py::PointingModelTests::test_zenith_inverse_keeps_pan_when_it_is_undefined"
+  ],
+  "radio": [
+    "tests/test_radio_sources.py::test_altitude_transit_and_motion_rank_different_sources_across_zero",
+    "tests/test_radio_sources.py::test_reject_naive_time",
+    "tests/test_radio_sources.py::test_invalid_sort_rejected",
+    "tests/test_radio_sources.py::test_external_control_keeps_target",
+    "tests/test_radio_sources.py::test_expired_feedback_offers_no_slew",
+    "tests/test_radio_sources.py::test_select_only_updates_chart"
   ]
 }
