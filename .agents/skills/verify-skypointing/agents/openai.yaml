@@ -1,0 +1,4 @@
+interface:
+  display_name: "SkyPointing 离线验收"
+  short_description: "按模块运行观测队列、指向、瀑布图与中性氢软件离线回归"
+  default_prompt: "用 $verify-skypointing 验证当前工作区，报告未验范围。"

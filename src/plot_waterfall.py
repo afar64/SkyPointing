@@ -12,17 +12,19 @@ from __future__ import annotations
 
 import numpy as np
 from matplotlib import colormaps
+from matplotlib.colors import Colormap
 from matplotlib.artist import Artist
 
 
 class WaterfallArtist(Artist):
-    def __init__(self, ax, data: np.ndarray, *, cmap: str, clim: tuple[float, float],
+    def __init__(self, ax, data: np.ndarray, *, cmap: str | Colormap, clim: tuple[float, float],
                  extent: tuple[float, float, float, float]) -> None:
         super().__init__()
         self.axes = ax
         self.set_figure(ax.figure)
         self.set_clip_on(True)
-        self._lut = (colormaps[cmap](np.linspace(0.0, 1.0, 256)) * 255).astype(np.uint8)
+        palette = colormaps[cmap] if isinstance(cmap, str) else cmap
+        self._lut = (palette(np.linspace(0.0, 1.0, 256)) * 255).astype(np.uint8)
         self._clim = (float(clim[0]), float(clim[1]))
         self._extent = tuple(float(v) for v in extent)
         self._data = np.asarray(data, dtype=np.float32)

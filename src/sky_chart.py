@@ -46,14 +46,14 @@ HORIZON_LINE = "#4f6b96"
 # through and the band blends at every elevation; brighter colours inside.
 MW_LAYER_COLORS = ("#3a4a72", "#56688f", "#7b8db0")
 MW_STIPPLE = "gray50"
-LINE_COLOR = "#36507a"
+LINE_COLOR = "#375777"
 PLANE_COLOR = "#a8743a"
 # Equatorial grid, deliberately brighter than the constellation lines so the
 # RA/Dec structure reads at a glance; the celestial equator stands out most.
 GRID_COLOR = "#4fae9b"
 EQUATOR_COLOR = "#7ce3c9"
-SELECT_COLOR = "#46e08a"
-ANTENNA_COLOR = "#ff5ad6"
+SELECT_COLOR = "#61f0bb"
+ANTENNA_COLOR = "#ff91d2"
 SUN_COLOR = "#ffd84a"
 # Parallels used for the sky gradient (dense near the horizon, where the
 # colour changes fastest, so no steps are visible).
@@ -188,6 +188,7 @@ class SkyChart(tk.Canvas):
         self._dragging = False
         self._skip_release_select = False
         self._menu = tk.Menu(self, tearoff=0)
+        self.show_grid = self.show_lines = self.show_names = self.show_plane = True
         self._star_hits = None          # (xy array, star indices) of last frame
         self._view = None               # (cx, cy, k, w, h) of last frame
         s = theme.SCALE
@@ -354,9 +355,12 @@ class SkyChart(tk.Canvas):
         self._labels: list[tuple[float, float, float, float]] = self._overlay_boxes()
         self._draw_sky()
         self._draw_milky_way()
-        self._draw_reference_grid()
-        self._draw_polylines(self.line_enu, self.line_begin, LINE_COLOR, 1)
-        self._draw_polylines(self.plane_enu, self.plane_begin, PLANE_COLOR, 1, dash=(6, 4))
+        if self.show_grid:
+            self._draw_reference_grid()
+        if self.show_lines:
+            self._draw_polylines(self.line_enu, self.line_begin, LINE_COLOR, 1)
+        if self.show_plane:
+            self._draw_polylines(self.plane_enu, self.plane_begin, PLANE_COLOR, 1, dash=(6, 4))
         self._draw_horizon()
         self._draw_stars()
         self._draw_constellation_names()
@@ -488,7 +492,7 @@ class SkyChart(tk.Canvas):
         label_mag = 1.8 if self.fov > 90 else 2.6 if self.fov > 40 else 3.6
         font = self._fonts["star"]
         line_h = font.metrics("linespace")
-        for j in np.flatnonzero(mag <= label_mag):
+        for j in np.flatnonzero(mag <= label_mag) if self.show_names else ():
             name = c.star_label[vis[j]] or (c.star_name[vis[j]] if self.fov <= 40 else "")
             if name:
                 tx = x[j] + radius[j] + 4 * self._px
@@ -510,7 +514,7 @@ class SkyChart(tk.Canvas):
 
     def _draw_constellation_names(self, max_fov: float = 130.0):
         hits = []
-        if not 25.0 <= self.fov <= max_fov:
+        if not self.show_names or not 25.0 <= self.fov <= max_fov:
             return hits
         xy, front = self._project(self.con_enu)
         font = self._fonts["con"]

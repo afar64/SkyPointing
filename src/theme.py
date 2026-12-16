@@ -14,23 +14,25 @@ from tkinter import ttk
 
 import matplotlib
 
-BG = "#0e1319"
-PANEL = "#141b23"
-PANEL_ALT = "#1b2531"
-HOVER = "#243142"
-BORDER = "#283543"
-TEXT = "#d7dee7"
-MUTED = "#8090a2"
-ACCENT = "#36b9e8"
-ACCENT_DIM = "#1d6a8a"
-GOOD = "#41c47e"
-WARN = "#e8ab3c"
-BAD = "#e8584f"
+BG = "#090f17"
+PANEL = "#111d2a"
+PANEL_ALT = "#1b2a3a"
+HOVER = "#243e55"
+BORDER = "#2a4054"
+TEXT = "#e4edf6"
+MUTED = "#9bb0c4"
+ACCENT = "#64d5ff"
+ACCENT_DIM = "#135f87"
+GOOD = "#63e6b5"
+WARN = "#ffc26a"
+BAD = "#ff796f"
+INK = "#0c1520"
+ACTIVE = "#1a3951"
 
-PLOT_BG = "#0a0f15"
-PLOT_FIG = PANEL
-GRID = "#1f2c3a"
-SPECTRUM = "#52d3ff"
+PLOT_BG = "#08111c"
+PLOT_FIG = INK
+GRID = "#203347"
+SPECTRUM = "#65dafa"
 I_TRACE = "#ffa24a"
 Q_TRACE = "#52d3ff"
 CURSOR = "#ff6262"
@@ -38,7 +40,11 @@ CURSOR2 = "#62e391"
 BASELINE = "#e8ab3c"
 RESIDUAL = "#62e391"
 INTEGRATION = "#52d3ff"
-WATERFALL_CMAP = "inferno"
+# Monotone lightness keeps faint broadband structure separate from lines.
+WATERFALL_CMAP = matplotlib.colors.LinearSegmentedColormap.from_list(
+    "sky_power", ["#08111c", "#122745", "#17446d", "#146c94", "#139da4",
+                  "#5dcab1", "#beda8c", "#ffdf81", "#fff8da"]
+)
 
 UI_FONT = "Microsoft YaHei UI"
 MONO_FONT = "Consolas"
@@ -133,23 +139,41 @@ def apply(root: tk.Misc) -> None:
     style.configure("Section.TLabel", foreground=ACCENT, font=(UI_FONT, 9, "bold"))
     style.configure("Metric.TLabel", foreground=MUTED, font=(UI_FONT, 8))
     style.configure("MetricValue.TLabel", foreground=TEXT, font=(MONO_FONT, 10))
+    style.configure("Scope.TLabel", background=INK, foreground=MUTED, font=(UI_FONT, 8))
+    style.configure("ScopeValue.TLabel", background=INK, foreground=TEXT, font=(MONO_FONT, 10, "bold"))
     style.configure("Status.TLabel", background=BG, foreground=MUTED)
     for name, color in (("Idle", MUTED), ("Live", GOOD), ("Error", BAD), ("Busy", WARN)):
         style.configure(f"{name}.Pill.TLabel", background=PANEL, foreground=color, font=(UI_FONT, 9, "bold"))
 
-    style.configure("TButton", background=PANEL_ALT, bordercolor=BORDER, padding=(px(9), px(3)))
+    style.configure("TButton", background=PANEL_ALT, bordercolor=BORDER, relief="flat",
+                    lightcolor=PANEL_ALT, darkcolor=PANEL_ALT, padding=(px(8), px(4)))
     style.map(
         "TButton",
         background=[("disabled", PANEL), ("pressed", ACCENT_DIM), ("active", HOVER)],
         bordercolor=[("focus", ACCENT_DIM)],
     )
-    style.configure("Accent.TButton", background=ACCENT_DIM, foreground="#ffffff", font=(UI_FONT, 9, "bold"))
-    style.map("Accent.TButton", background=[("disabled", PANEL), ("pressed", ACCENT_DIM), ("active", ACCENT)])
-    style.configure("Danger.TButton", background="#7c2d29", foreground="#ffffff", font=(UI_FONT, 9, "bold"))
-    style.map("Danger.TButton", background=[("pressed", "#5e211e"), ("active", BAD)])
+    style.configure("Accent.TButton", background="#126c91", foreground="#ffffff", lightcolor="#126c91", darkcolor="#126c91", font=(UI_FONT, 9, "bold"))
+    style.map("Accent.TButton", background=[("disabled", PANEL), ("pressed", ACCENT_DIM), ("active", "#1582a9")])
+    style.configure("Danger.TButton", background="#932f3a", lightcolor="#932f3a", darkcolor="#932f3a", foreground="#ffffff", font=(UI_FONT, 9, "bold"))
+    style.map("Danger.TButton", background=[("disabled", PANEL), ("pressed", "#72252b"), ("active", "#bd414a")])
     style.configure("Toggle.TButton", background=PANEL_ALT)
     style.map("Toggle.TButton", background=[("selected", ACCENT_DIM), ("active", HOVER)])
-    style.configure("Small.TButton", padding=(px(5), px(1)))
+    style.configure("Small.TButton", padding=(px(5), px(2)))
+    style.configure("Quiet.TButton", background=PANEL, foreground=MUTED, bordercolor=PANEL,
+                    lightcolor=PANEL, darkcolor=PANEL, padding=(px(8), px(4)), width=0)
+    style.map("Quiet.TButton", foreground=[("active", TEXT), ("focus", ACCENT)],
+              background=[("pressed", ACTIVE), ("active", HOVER)])
+    style.configure("Tool.TButton", width=0, padding=(px(10), px(4)))
+    style.configure("Deck.TFrame", background=INK)
+    style.configure("Deck.TLabel", background=INK, foreground=MUTED)
+    style.configure("Readout.TLabel", background=INK, foreground=TEXT, font=(MONO_FONT, 16, "bold"))
+    style.configure("Deck.TButton", background=INK, foreground=TEXT, bordercolor=INK,
+                    darkcolor=INK, lightcolor=INK, font=(UI_FONT, 10), width=0, padding=(px(13), px(6)))
+    style.map("Deck.TButton", background=[("pressed", ACTIVE), ("active", HOVER)],
+              foreground=[("active", ACCENT), ("focus", ACCENT)])
+    style.configure("Deck.TMenubutton", background=PANEL_ALT, foreground=TEXT, bordercolor=BORDER,
+                    lightcolor=PANEL_ALT, darkcolor=PANEL_ALT, padding=(px(7), px(3)))
+    style.map("Deck.TMenubutton", background=[("active", HOVER)])
 
     for widget in ("TEntry", "TSpinbox", "TCombobox"):
         style.configure(widget, fieldbackground=PANEL_ALT, foreground=TEXT, bordercolor=BORDER, padding=px(3))
@@ -169,13 +193,69 @@ def apply(root: tk.Misc) -> None:
 
     style.configure("TCheckbutton", background=PANEL, indicatorbackground=PANEL_ALT, indicatorforeground=ACCENT)
     style.map("TCheckbutton", background=[("active", PANEL)], indicatorbackground=[("selected", PANEL_ALT)])
-    style.configure("TLabelframe", background=PANEL, bordercolor=BORDER)
+    style.configure("TLabelframe", background=PANEL, bordercolor=BORDER, relief="flat", borderwidth=0)
     style.configure("TLabelframe.Label", background=PANEL, foreground=ACCENT, font=(UI_FONT, 9, "bold"))
-    style.configure("TSeparator", background=BORDER)
-    style.configure("Vertical.TScrollbar", background=PANEL_ALT, troughcolor=PANEL, arrowcolor=MUTED)
+    style.configure("TSeparator", background=BORDER, lightcolor=BORDER, darkcolor=BORDER, bordercolor=BORDER)
+    style.configure("Vertical.TScrollbar", background=BORDER, troughcolor=PANEL, arrowcolor=MUTED,
+                    lightcolor=BORDER, darkcolor=BORDER, bordercolor=PANEL, arrowsize=px(11))
+    style.map("Vertical.TScrollbar", background=[("active", HOVER)])
 
     if isinstance(root, (tk.Tk, tk.Toplevel)):
         root.configure(background=BG)
+
+
+class ScrollableControls(ttk.Frame):
+    def __init__(self, master, width, *, fit_width=False, scrollbar_style="Vertical.TScrollbar"):
+        super().__init__(master)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas = canvas = tk.Canvas(self, width=px(width), highlightthickness=0,
+                                        background=PANEL, yscrollincrement=1)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview, style=scrollbar_style)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        self.content = panel = ttk.Frame(canvas, padding=px(8))
+        item = canvas.create_window(0, 0, window=panel, anchor="nw")
+        self._wheel_remainder = 0.0
+
+        def resize(_event):
+            canvas.configure(scrollregion=canvas.bbox(item))
+            if fit_width:
+                canvas.configure(width=panel.winfo_reqwidth())
+
+        panel.bind("<Configure>", resize)
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
+
+    def bind_controls(self):
+        widgets = [self.canvas]
+        while widgets:
+            widget = widgets.pop()
+            for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                widget.bind(sequence, self._wheel, add="+")
+            widget.bind("<FocusIn>", self._reveal, add="+")
+            widgets.extend(widget.winfo_children())
+
+    def _wheel(self, event):
+        button = getattr(event, "num", None)
+        delta = -1 if button == 4 else 1 if button == 5 else -event.delta / 120.0
+        self._wheel_remainder += delta
+        steps = int(self._wheel_remainder)
+        if steps:
+            self.canvas.yview_scroll(steps * px(24), "units")
+            self._wheel_remainder -= steps
+        return "break"
+
+    def _reveal(self, event):
+        canvas, panel = self.canvas, self.content
+        top = event.widget.winfo_rooty() - panel.winfo_rooty()
+        bottom = top + event.widget.winfo_height()
+        visible_top, height = canvas.canvasy(0), canvas.winfo_height()
+        content_height = max(1, panel.winfo_height())
+        if top < visible_top:
+            canvas.yview_moveto(top / content_height)
+        elif bottom > visible_top + height:
+            canvas.yview_moveto((bottom - height) / content_height)
 
 
 def figure_dpi(base: float = 100.0) -> float:

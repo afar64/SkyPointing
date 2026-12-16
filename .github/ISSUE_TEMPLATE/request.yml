@@ -1,0 +1,27 @@
+name: 功能或缺陷
+description: 说明问题、期望效果和可重复的验收方式
+body:
+  - type: markdown
+    attributes:
+      value: 公开仓库，请勿上传原始观测数据、个人路径、凭据、设备地址或未脱敏日志。
+  - type: dropdown
+    id: category
+    attributes:
+      label: 类型
+      options: [功能, 缺陷, 回归]
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: 使用场景与当前表现
+      description: 请注明版本、复现步骤和数据来源类别，区分模拟与实测。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果与验收办法
+      description: 写明如何证明修复有效、相关模块和前置依赖。
+    validations:
+      required: true

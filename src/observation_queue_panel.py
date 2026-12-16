@@ -197,7 +197,7 @@ class ObservationQueueMixin:
     def _build_observation_controls(self,panel,gap,wrap):
         box=ttk.LabelFrame(panel,text='多目标观测调度',padding=theme.px(6));box.pack(fill=tk.X,pady=gap)
         ttk.Button(box,text='打开观测任务队列',command=self._open_observation_queue).pack(fill='x')
-        self.observation_summary=tk.StringVar(value='选目标 → 停稳 → 真实 IF Average → 保存 → 下一目标')
+        self.observation_summary=tk.StringVar(value='预检与多目标积分')
         ttk.Label(box,textvariable=self.observation_summary,wraplength=wrap,style='Muted.TLabel').pack(fill='x')
         self._observation_window=None;self._observation_engine=None;self._observation_adapter=None
         self._observation_load_error=None
@@ -226,49 +226,77 @@ class ObservationQueueMixin:
         theme.style_window(w)
         w.protocol('WM_DELETE_WINDOW', w.withdraw)
         style = ttk.Style(w)
-        style.configure('Queue.Treeview', rowheight=theme.px(34), background=theme.PANEL,
-                        fieldbackground=theme.PANEL, foreground=theme.TEXT, borderwidth=0)
-        style.configure('Queue.Treeview.Heading', padding=(4,theme.px(7)), foreground=theme.MUTED,
-                        background=theme.PANEL_ALT, font=(theme.UI_FONT,9,'bold'))
-        style.configure('Queue.Horizontal.TProgressbar', background=theme.ACCENT,
-                        troughcolor=theme.BORDER, borderwidth=0, thickness=theme.px(5))
-        header = ttk.Frame(w, padding=(theme.px(16),theme.px(12)))
-        header.pack(fill='x')
+        style.configure("Queue.Treeview", rowheight=theme.px(36), background=theme.INK,
+                        fieldbackground=theme.INK, foreground=theme.TEXT, borderwidth=0, font=(theme.UI_FONT, 10))
+        style.map("Queue.Treeview", background=[("selected", theme.ACCENT_DIM)],
+                  foreground=[("selected", "#ffffff")])
+        style.configure("Queue.Treeview.Heading", padding=(3, theme.px(7)), foreground=theme.MUTED,
+                        background=theme.PANEL_ALT, lightcolor=theme.PANEL_ALT, darkcolor=theme.PANEL_ALT,
+                        bordercolor=theme.PANEL_ALT, relief="flat", font=(theme.UI_FONT, 9, "bold"))
+        style.map("Queue.Treeview.Heading", background=[("active", theme.HOVER)])
+        style.configure("Queue.Horizontal.TProgressbar", background=theme.ACCENT,
+                        troughcolor=theme.BORDER, borderwidth=0, thickness=theme.px(3),
+                        lightcolor=theme.ACCENT, darkcolor=theme.ACCENT)
+        header = ttk.Frame(w, style="Deck.TFrame", padding=(theme.px(16), theme.px(12), theme.px(16), 0))
+        header.pack(fill="x")
         self.queue_metrics = []
-        for col, (label, weight) in enumerate([('当前目标',4),('队列进度',3),('模型角距',2),
-                                              ('停稳反馈',2),('有效曝光',2)]):
-            header.columnconfigure(col, weight=weight, uniform='stats')
-            ttk.Label(header,text=label,style='Muted.TLabel').grid(column=col,row=0,sticky='w')
-            var = tk.StringVar()
+        for col, (label, weight) in enumerate([("观测目标", 4), ("队列进度", 3), ("模型角距", 2),
+                                               ("停稳反馈", 2), ("有效曝光", 2)]):
+            header.columnconfigure(col, weight=weight, uniform="stats")
+            cell = ttk.Frame(header, style="Deck.TFrame")
+            cell.grid(row=0, column=col, sticky="nsew")
+            if col:
+                tk.Frame(cell, width=1, bg=theme.BORDER).pack(side="left", fill="y", padx=(0, theme.px(13)))
+            ttk.Label(cell, text=label, style="Deck.TLabel").pack(anchor="w")
+            var = tk.StringVar(w)
             self.queue_metrics.append(var)
-            ttk.Label(header,textvariable=var,font=(theme.UI_FONT,11,'bold'),
-                      foreground=theme.ACCENT if not col else theme.TEXT).grid(column=col,row=1,sticky='w',pady=(2,8))
-        self.queue_progress = ttk.Progressbar(header, style='Queue.Horizontal.TProgressbar')
-        self.queue_progress.grid(row=2,column=0,columnspan=5,sticky='ew')
-        form=ttk.Frame(w,padding=(theme.px(12),theme.px(4)))
-        form.pack(fill='x')
+            ttk.Label(cell, textvariable=var, style="Deck.TLabel", anchor="w", width=1,
+                      font=(theme.UI_FONT, 12, "bold"), foreground=theme.ACCENT if not col else theme.TEXT
+                      ).pack(fill="x", pady=(theme.px(3), 0))
+        self.queue_progress = ttk.Progressbar(header, style="Queue.Horizontal.TProgressbar")
+        self.queue_progress.grid(row=1, column=0, columnspan=5, sticky="ew", pady=(theme.px(10), 0))
+        self._phase_labels = []
+        self._last_phase = None
+        phases = ttk.Frame(w, style="Deck.TFrame", padding=(theme.px(16), theme.px(9)))
+        phases.pack(fill="x")
+        for i, name in enumerate(("检查输入", "云台转向", "停稳检查", "频谱积分", "保存结果")):
+            phases.columnconfigure(i, weight=1, uniform="phases")
+            label = ttk.Label(phases, text=f"{i+1:02d}    {name}", style="Deck.TLabel",
+                              anchor="center", padding=(0, theme.px(4)))
+            label.grid(row=0, column=i, sticky="ew", padx=(0, theme.px(3)))
+            self._phase_labels.append(label)
+        form = ttk.Frame(w, padding=(theme.px(12), theme.px(9), theme.px(12), theme.px(3)))
+        form.pack(fill="x")
         self.queue_fields={}
         for column,(key,label,value,width) in enumerate([
-            ('duration','采集窗 s (1–120)','60',9),('settle','停稳 s','3',7),('min_altitude','最低仰角 °','5',8),
-            ('retries','失败重试','2',7),('when','开始时刻（北京时间，可留空）','',23)]):
-            cell=ttk.Frame(form);cell.grid(row=0,column=column,padx=theme.px(4),sticky='w')
-            ttk.Label(cell,text=label).pack(anchor='w');var=tk.StringVar(value=value);self.queue_fields[key]=var
-            ttk.Entry(cell,textvariable=var,width=width).pack(fill='x')
-        self.queue_target_var=tk.StringVar()
-        ttk.Label(form,textvariable=self.queue_target_var,style='Section.TLabel').grid(
-            row=1,column=0,columnspan=5,sticky='w',pady=(theme.px(7),theme.px(4)),padx=4)
+            ('duration','采集窗  /  s','60',9),('settle','停稳时间  /  s','3',7),
+            ('min_altitude','最低仰角  /  °','5',8),('retries','失败重试  /  次','2',7),
+            ('when','开始时刻（北京时间，可留空）','',23)]):
+            form.columnconfigure(column, weight=2 if column == 4 else 1, uniform="fields")
+            cell = ttk.Frame(form)
+            cell.grid(row=0, column=column, padx=theme.px(4), sticky="ew")
+            ttk.Label(cell, text=label, style="Muted.TLabel").pack(anchor="w", pady=(0, theme.px(3)))
+            var = self.queue_fields[key] = tk.StringVar(w, value=value)
+            ttk.Entry(cell, textvariable=var, width=width, font=(theme.MONO_FONT, 10)).pack(fill="x")
+        self.queue_target_var = tk.StringVar(w)
+        ttk.Label(form, textvariable=self.queue_target_var, style="Section.TLabel", width=1).grid(
+            row=1, column=0, columnspan=4, sticky="ew", pady=(theme.px(7),theme.px(4)), padx=theme.px(4))
+        ttk.Label(form, text="YYYY-MM-DD HH:MM", style="Muted.TLabel", font=(theme.MONO_FONT, 9)).grid(
+            row=1, column=4, sticky="w", padx=theme.px(4))
         tools=ttk.Frame(w,padding=(theme.px(12),0))
         tools.pack(fill='x')
         for label,command in [('添加星图目标',self._queue_add_selected),('添加太阳',lambda:self._queue_add_selected(True)),
-                ('预检（不转动）',self._queue_preview),('上移',lambda:self._queue_move(-1)),
-                ('下移',lambda:self._queue_move(1)),('删除选中',self._queue_delete),('新建计划',self._queue_new)]:
-            btn = ttk.Button(tools,text=label,command=command,style='Small.TButton')
-            btn.pack(side='left',padx=theme.px(3))
+                ('预检（不转动）',self._queue_preview),('新建计划',self._queue_new),('删除选中',self._queue_delete),
+                ('下移',lambda:self._queue_move(1)),('上移',lambda:self._queue_move(-1))]:
+            style_name = "Accent.TButton" if label == "预检（不转动）" else "Tool.TButton"
+            btn = ttk.Button(tools, text=label, command=command, style=style_name)
+            btn.pack(side="right" if label in ("新建计划", "删除选中", "上移", "下移") else "left",
+                     padx=theme.px(3))
             self._queue_buttons[label] = btn
         self.queue_preview_var = tk.StringVar()
         ttk.Label(w,textvariable=self.queue_preview_var,padding=(theme.px(16),theme.px(7)),
                   style='Muted.TLabel').pack(fill='x')
-        controls=ttk.Frame(w,padding=(theme.px(12),theme.px(9)))
+        controls=ttk.Frame(w,padding=(theme.px(12),theme.px(8)))
         controls.pack(side='bottom',fill='x')
         for label,command in [('开始 / 继续',self._queue_start),('暂停',lambda:self._queue_pause()),
                               ('跳过当前',self._queue_skip),('停止队列',self._queue_stop)]:
@@ -280,7 +308,7 @@ class ObservationQueueMixin:
         self.queue_status_var=tk.StringVar()
         ttk.Label(w,textvariable=self.queue_status_var,padding=(theme.px(16),theme.px(6)),
                   wraplength=theme.px(860),style='Section.TLabel').pack(side='bottom',fill='x')
-        frame=ttk.Frame(w,padding=(theme.px(14),0))
+        frame=ttk.Frame(w,padding=(theme.px(16),0))
         frame.pack(fill='both',expand=True)
         columns=[('num','序号',46),('target','观测目标',145),('start','最早开始 · 北京时间',152),
                  ('duration','采集窗 s',76),('pose','预检 Az / El (°)',138),('state','执行状态',96),
@@ -291,9 +319,9 @@ class ObservationQueueMixin:
             anchor='w' if key=='target' else 'center'
             tree.heading(key,text=label,anchor=anchor)
             tree.column(key,width=theme.px(width),stretch=key=='target',anchor=anchor)
-        for tag,fg,bg in [('current',theme.ACCENT,theme.HOVER),('complete',theme.GOOD,theme.PANEL),
+        for tag,fg,bg in [('current',theme.ACCENT,theme.ACTIVE),('complete',theme.GOOD,theme.INK),
                           ('skipped',theme.MUTED,theme.PANEL),('warning',theme.WARN,theme.PANEL),
-                          ('pending',theme.TEXT,theme.PANEL),('stripe',theme.TEXT,theme.PANEL_ALT)]:
+                          ('pending',theme.TEXT,theme.INK),('stripe',theme.TEXT,theme.PANEL)]:
             tree.tag_configure(tag,foreground=fg,background=bg)
         tree.bind('<<TreeviewSelect>>',lambda e:self._queue_button_states(self._queue_model()))
         scroll=ttk.Scrollbar(frame,orient='vertical',command=tree.yview)
@@ -301,6 +329,20 @@ class ObservationQueueMixin:
         scroll.pack(side='right',fill='y')
         tree.pack(fill='both',expand=True)
         self._queue_render()
+
+    def _render_phase(self, q):
+        # Reflect only confirmed progress within the current attempt.
+        active = {"checking": 0, "slewing": 1, "settling": 2, "beginning": 3, "capturing": 3,
+                  "saving": 4}.get(q.state)
+        saved = bool(q.jobs) and q.state == "complete" and all(r["status"] == "complete" for r in q.jobs)
+        key = (active, saved)
+        if key == self._last_phase:
+            return
+        self._last_phase = key
+        for index, label in enumerate(self._phase_labels):
+            done = saved or (active is not None and index < active)
+            label.configure(background=theme.ACTIVE if index == active else theme.PANEL,
+                            foreground=theme.ACCENT if index == active else theme.GOOD if done else theme.MUTED)
 
     def _queue_button_states(self,q):
         selection = self.queue_tree.selection()
@@ -506,8 +548,8 @@ class ObservationQueueMixin:
             if var.get()!=value:
                 var.set(value)
         selection = self._selected
-        show(self.queue_target_var, '星图选中  ' + (selection['name'][:32] if selection else '未选择')
-             + '       开始时刻格式  YYYY-MM-DD HH:MM')
+        show(self.queue_target_var, "星图目标    " + (selection["name"][:32] if selection else "尚未选择"))
+        self._render_phase(q)
         show(self.queue_status_var, (self._observation_load_error+'  ·  ' if self._observation_load_error else '')+summary)
         plan = (q.run_id,tuple(r['id'] for r in q.jobs))
         if self._plan_key != plan:
@@ -565,6 +607,11 @@ class ObservationQueueMixin:
             else:
                 tree.insert('',i,iid=item,values=values,tags=(tag,))
             old[item] = key
+        # Follow a new live point once, then let users inspect other rows.
+        live = q.jobs[q.index]["id"] if pending and q.active else None
+        if live and live != getattr(self, "_visible_queue_job", None):
+            tree.see(live)
+        self._visible_queue_job = live
 
     def _queue_close(self):
         self._queue_stop()
